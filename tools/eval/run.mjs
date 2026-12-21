@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * DSH 记忆检索离线评测器：合成记忆集 + 16 组开关矩阵 + 可选 LoCoMo 子集。
- * 退出码恒 0：嵌入不可用或公开集失败只降级/跳过并写进报告。
+ * 非 check 模式退出码恒 0；--check 要求真实嵌入并对比基线，回退或降级时非 0。
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -41,6 +41,8 @@ const USAGE = `DSH 记忆检索离线评测器
   --public-queries <n>          LoCoMo 最多取多少条问题（默认 120）
   --out <dir>                   输出目录（默认 tools/eval/out）
   --quiet                       不把 Markdown 打到 stdout
+  --check                       真实嵌入基线门禁（live 才有效；回退退出非 0）
+  --baseline <file>             基线文件（默认 tools/eval/vector-baseline.json）
   --help                        显示本帮助
 `
 
@@ -76,6 +78,8 @@ function parseArgs(argv) {
     publicQueries: 120,
     outDir: join(repoRoot, 'tools/eval/out'),
     quiet: false,
+    check: false,
+    baselinePath: join(repoRoot, 'tools/eval/vector-baseline.json'),
     help: false,
   }
   for (let i = 0; i < argv.length; i++) {
@@ -98,6 +102,8 @@ function parseArgs(argv) {
       case '--public-queries': args.publicQueries = Number(next()); break
       case '--out': args.outDir = next(); break
       case '--quiet': args.quiet = true; break
+      case '--check': args.check = true; break
+      case '--baseline': args.baselinePath = next(); break
       case '--help': case '-h': args.help = true; break
       default: throw new Error(`未知参数：${arg}`)
     }
@@ -121,6 +127,53 @@ function moduleHashes() {
     }
   }
   return rows
+}
+
+function metricAt(matrix, key) {
+  const parts = key.split('.')
+  const lexical = parts.shift()
+  const configs = matrix?.matrices?.[lexical]?.configs
+  if (!Array.isArray(configs))
+    return undefined
+  const product = configs.find((entry) => entry?.config?.label === 'all (product default)')
+  if (product === undefined)
+    return undefined
+  let value = product
+  for (const part of parts)
+    value = value?.[part]
+  return typeof value === 'number' ? value : undefined
+}
+
+function checkVectorBaseline(report, baselinePath) {
+  const failures = []
+  let baseline
+  try {
+    baseline = JSON.parse(readFileSync(baselinePath, 'utf8'))
+  }
+  catch (error) {
+    return [`基线不可用：${baselinePath}（${error?.message ?? error}）`]
+  }
+  const embedding = report.embedding ?? {}
+  if (embedding.kind !== 'live')
+    failures.push(`需要真实嵌入（live），本次为 ${embedding.kind ?? 'unavailable'}`)
+  const expected = baseline.embedding ?? {}
+  if (expected.model !== undefined && embedding.model !== expected.model)
+    failures.push(`嵌入模型不匹配：${embedding.model ?? '?'} ≠ ${expected.model}`)
+  if (expected.dims !== undefined && embedding.dims !== expected.dims)
+    failures.push(`嵌入维度不匹配：${embedding.dims ?? '?'} ≠ ${expected.dims}`)
+  const tolerance = Number.isFinite(baseline.tolerance) ? baseline.tolerance : 0.02
+  for (const [key, spec] of Object.entries(baseline.metrics ?? {})) {
+    const actual = metricAt(report.matrix, key)
+    if (typeof actual !== 'number') {
+      failures.push(`缺少指标 ${key}`)
+      continue
+    }
+    if (typeof spec.min === 'number' && actual < spec.min - tolerance)
+      failures.push(`${key} 当前 ${actual}，下限 ${(spec.min - tolerance).toFixed(4)}`)
+    if (typeof spec.max === 'number' && actual > spec.max + tolerance)
+      failures.push(`${key} 当前 ${actual}，上限 ${(spec.max + tolerance).toFixed(4)}`)
+  }
+  return failures
 }
 
 function timestampSlug(date = new Date()) {
@@ -275,13 +328,24 @@ async function main(argv) {
     log(`[eval] 完成（--quiet，结果写入 ${args.outDir}）`)
   }
 
+  if (args.check) {
+    const failures = checkVectorBaseline(report, args.baselinePath)
+    if (failures.length > 0) {
+      process.stderr.write(`真实向量基线检查失败：\n- ${failures.join('\n- ')}\n`)
+      return 1
+    }
+    process.stdout.write('真实向量基线检查通过（live）。\n')
+  }
   return 0
 }
 
-// 退出码恒 0：评测脚本失败不应把 CI 搞红（报告/日志里能看到原因）。
+// 非 check 模式保留“失败也 exit 0”，避免离线 CI 被降级报告搞红；check 模式失败必须非 0。
+let exitCode = 0
 try {
-  await main(process.argv.slice(2))
+  exitCode = await main(process.argv.slice(2))
 } catch (error) {
-  process.stderr.write(`[eval] 评测失败（exit 0）：${error?.stack ?? error}\n`)
+  process.stderr.write(`[eval] 评测失败：${error?.stack ?? error}\n`)
+  if (process.argv.includes('--check'))
+    exitCode = 1
 }
-process.exitCode = 0
+process.exitCode = exitCode

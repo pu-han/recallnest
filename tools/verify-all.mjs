@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 全功能验收：全量测试 → 单包构建 → 安装验证 → 面板 API 冒烟 → 向量后端实测。
+ * 全功能验收：全量测试 → 单包构建 → 安装验证 → 面板 API 冒烟 → 向量后端实测 → 真实向量检索基线。
  * 用临时目录，不碰真实记忆库、不下载东西；任一失败退出码非 0。
  * 用法：npm run verify:all
  */
@@ -173,10 +173,31 @@ async function stepVector() {
     const dims = body?.data?.[0]?.embedding?.length ?? 0
     const ok = res.ok && dims > 0
     report('vector', '向量后端实测', ok ? 'PASS' : 'FAIL', ok ? `${healthUrl} · ${dims} 维` : `HTTP ${res.status}`)
-    return ok
+    if (!ok)
+      return false
   } catch (error) {
     report('vector', '向量后端实测', 'FAIL', `请求失败：${error?.message ?? error}`)
     return false
+  }
+  const outDir = mkdtempSync(join(tmpdir(), 'dsh-vector-eval-'))
+  try {
+    const result = run([
+      '--experimental-strip-types', 'tools/eval/run.mjs',
+      '--mode', 'live', '--no-public', '--quiet', '--check',
+      '--endpoint', endpoint, '--out', outDir,
+    ], { timeoutMs: 300_000 })
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+    const ok = result.status === 0
+    report('vector-semantic', '真实向量检索基线', ok ? 'PASS' : 'FAIL',
+      ok ? 'live bge-m3 语义基线通过' : output.trim().split('\n').slice(-4).join(' / '))
+    return ok
+  }
+  catch (error) {
+    report('vector-semantic', '真实向量检索基线', 'FAIL', `无法运行：${error?.message ?? error}`)
+    return false
+  }
+  finally {
+    rmSync(outDir, { recursive: true, force: true })
   }
 }
 

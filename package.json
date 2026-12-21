@@ -92,6 +92,7 @@
     "migrate:encrypt": "node --experimental-strip-types tools/migrate-encrypt.mjs",
     "eval:tune": "node --experimental-strip-types tools/eval/retrieval-tune.mjs",
     "eval:summarize": "node --experimental-strip-types tools/eval/summarize-eval.mjs",
+    "eval:vector": "node --experimental-strip-types tools/eval/run.mjs --mode live --no-public --quiet --check",
     "verify:all": "node tools/verify-all.mjs",
     "verify:pack": "node tools/verify-packed-install.mjs",
     "typecheck": "tsc -p tsconfig.json",
