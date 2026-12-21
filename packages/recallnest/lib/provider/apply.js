@@ -350,11 +350,17 @@ export class CordisMemoryService extends Service {
     setWorkingSet(ids                   , sessionId = 'default')                                                  {
         return this.impl.setWorkingSet(ids, sessionId);
     }
+    touchWorkingSet(ids                   , sessionId = 'default')                                                    {
+        return this.impl.touchWorkingSet(ids, sessionId);
+    }
     workingSetIds(sessionId = 'default')           {
         return this.impl.workingSetIds(sessionId);
     }
     workingSetRecords(sessionId = 'default')                                                      {
         return this.impl.workingSetRecords(sessionId);
+    }
+    workingSetActivations(sessionId = 'default', now         )                                                          {
+        return this.impl.workingSetActivations(sessionId, now);
     }
     clearWorkingSet(sessionId = 'default')          {
         return this.impl.clearWorkingSet(sessionId);

@@ -6,7 +6,7 @@ import { repairRoot,                                       } from './repair.js';
 import { MemoryLinksStore,                                    } from './links.js';
 import { PanelAuditLog } from './panel-audit.js';
 import { resolveOptionsForPolicy } from './cognitive/conflict-policy.js';
-import { WorkingSetStore } from './working-set.js';
+import { WORKING_SET_PRIMING_BOOST, WorkingSetStore, workingSetActivation,                      } from './working-set.js';
 import { loadOrCreateKey } from './security.js';
 import { MemoryStore, newId, isDormantRecord, isTombstonedRecord, scopeFileName,                 } from './store.js';
 import { DocEmbedQueue } from './embed-queue.js';
@@ -1240,19 +1240,33 @@ export class LocalMemoryService                             {
         catch (error) { noteError('source/memory-local/src/index.ts:replay-save', error); }
         return { ran: true, abstracted, consolidated, hierarchized, nextAt: now + interval };
     }
-    setWorkingSet(ids                   , sessionId = 'default')                                       {
+    setWorkingSet(ids                   , sessionId = 'default')                  {
         return this.workingSets.set(sessionId, ids);
+    }
+    touchWorkingSet(ids                   , sessionId = 'default')                  {
+        return this.workingSets.touch(sessionId, ids);
     }
     workingSetIds(sessionId = 'default')           {
         return this.workingSets.get(sessionId)?.ids ?? [];
     }
     workingSetRecords(sessionId = 'default')                 {
-        const ids = this.workingSetIds(sessionId);
-        if (ids.length === 0)
+        const state = this.workingSets.get(sessionId);
+        if (state === undefined)
             return [];
-        const records = this.getByIds(ids);
-        const order = new Map(ids.map((id, index) => [id, index]));
-        return records.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+        const records = this.getByIds(state.ids);
+        const order = new Map(state.ids.map((id, index) => [id, index]));
+        const now = Date.now();
+        const activationOf = (id        )         => workingSetActivation(state.activatedAt?.[id] ?? state.updatedAt, now);
+        return records.sort((a, b) => activationOf(b.id) - activationOf(a.id) || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    }
+    workingSetActivations(sessionId = 'default', now = Date.now())                         {
+        const state = this.workingSets.get(sessionId);
+        if (state === undefined)
+            return {};
+        const out                         = {};
+        for (const id of state.ids)
+            out[id] = workingSetActivation(state.activatedAt?.[id] ?? state.updatedAt, now);
+        return out;
     }
     clearWorkingSet(sessionId = 'default')          {
         return this.workingSets.clear(sessionId);
@@ -5082,6 +5096,19 @@ export class LocalMemoryService                             {
                             
                                
          ;
+        const explicitSession = typeof internal.sessionId === 'string' && internal.sessionId !== '' ? internal.sessionId : undefined;
+        const workingSetSession = asOf === undefined ? (explicitSession ?? this.rawSessionIdOf(internal.agent)) : undefined;
+        const workingSetWeights = new Map                ();
+        if (workingSetSession !== undefined) {
+            const state = this.workingSets.get(workingSetSession);
+            if (state !== undefined) {
+                for (const id of state.ids) {
+                    const activation = workingSetActivation(state.activatedAt?.[id] ?? state.updatedAt, now);
+                    workingSetWeights.set(id, 1 + WORKING_SET_PRIMING_BOOST * activation);
+                }
+            }
+        }
+        const primingOf = (id        )         => workingSetWeights.get(id) ?? 1;
         const queryIsGenericOnly = isGenericOnlyQuery(queryTokens);
         const allowVector = !queryIsGenericOnly && internal.vector !== false && this.cfg.vector.enabled && this.cfg.vector.configured;
         const includeSuperseded = internal.includeSuperseded === true;
@@ -5932,7 +5959,7 @@ export class LocalMemoryService                             {
             const typeLayer = this.cfg.typedScoring && preferredTypes !== undefined && explicitType !== undefined
                 ? typeIntentBoost(explicitType, preferredTypes)
                 : 1;
-            return base * temporal * fusion * semanticLayer * typeLayer;
+            return base * temporal * fusion * semanticLayer * typeLayer * primingOf(c.record.id);
         };
         const activationInputOf = (c      )                  => {
             const rec = c.record                    
@@ -5983,7 +6010,7 @@ export class LocalMemoryService                             {
                 association: associationAffinity.get(rec.id) ?? 0,
                 goal: 0,
                 temporal,
-                contextBoost: fusion * semanticLayer * typeLayer,
+                contextBoost: fusion * semanticLayer * typeLayer * primingOf(rec.id),
                 superseded: retired.has(rec.id),
             };
         };

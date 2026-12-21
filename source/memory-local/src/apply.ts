@@ -350,11 +350,17 @@ export class CordisMemoryService extends Service {
     setWorkingSet(ids: readonly string[], sessionId = 'default'): ReturnType<LocalMemoryService['setWorkingSet']> {
         return this.impl.setWorkingSet(ids, sessionId);
     }
+    touchWorkingSet(ids: readonly string[], sessionId = 'default'): ReturnType<LocalMemoryService['touchWorkingSet']> {
+        return this.impl.touchWorkingSet(ids, sessionId);
+    }
     workingSetIds(sessionId = 'default'): string[] {
         return this.impl.workingSetIds(sessionId);
     }
     workingSetRecords(sessionId = 'default'): ReturnType<LocalMemoryService['workingSetRecords']> {
         return this.impl.workingSetRecords(sessionId);
+    }
+    workingSetActivations(sessionId = 'default', now?: number): ReturnType<LocalMemoryService['workingSetActivations']> {
+        return this.impl.workingSetActivations(sessionId, now);
     }
     clearWorkingSet(sessionId = 'default'): boolean {
         return this.impl.clearWorkingSet(sessionId);

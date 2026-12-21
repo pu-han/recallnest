@@ -40,6 +40,7 @@ function setup(options: {
     listSync?: (input: unknown) => unknown[];
     getByIds?: (ids: string[]) => unknown[];
     recordOutcome?: (ids: readonly string[], quality: number) => { updated: number; ids: string[] };
+    touchWorkingSet?: (ids: readonly string[], sessionId?: string) => { ids: string[]; updatedAt: number };
     sessionState?: Record<string, unknown>;
     visibilityNotice?: {
         config: {
@@ -76,6 +77,7 @@ function setup(options: {
         search: options.search ?? (async () => []),
         getByIds: options.getByIds,
         recordOutcome: options.recordOutcome,
+        touchWorkingSet: options.touchWorkingSet,
         list: options.list ?? (async () => []),
         listSync: options.listSync ?? (() => []),
         attachInjectAudit: (_value: unknown) => { },
@@ -754,6 +756,19 @@ test('使用反馈：注入过、随后被 memory_get 取用，只记审计，�
     assert.equal(calls.some((call) => call.opts?.trackUse === true), false, '取用记录由 memory_get 工具自身完成，插件不重复记');
     const usage = attached.current!.list().find((entry) => entry.stage === 'usage_recorded');
     assert.ok(usage, '审计里要有 usage_recorded');
+});
+test('memory_get 取用会把取到的记录送进工作集', () => {
+    const touched: Array<{ ids: string[]; sessionId?: string }> = [];
+    const { handlers } = setup({
+        settings: contentOnlySettings(),
+        getByIds: () => [{ id: MEM_GET_ID, updatedAt: 100 }],
+        touchWorkingSet: (ids, sessionId) => {
+            touched.push({ ids: [...ids], ...(sessionId !== undefined ? { sessionId } : {}) });
+            return { ids: [...ids], updatedAt: Date.now() };
+        },
+    });
+    fireMemoryGet(handlers, { turn: 1 });
+    assert.deepEqual(touched, [{ ids: [MEM_GET_ID], sessionId: 's1' }]);
 });
 test('自动结果反馈：任务结果正向反馈强化本轮记忆，重复反馈不重复更新', async () => {
     const outcomes: Array<{ ids: string[]; quality: number }> = [];

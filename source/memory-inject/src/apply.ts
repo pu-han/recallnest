@@ -90,6 +90,7 @@ interface MemoryWithInject { [key: string]: any;
         warnings: string[];
     };
     recordOutcome?(ids: readonly string[], quality: number): { updated: number; ids: string[] };
+    touchWorkingSet?(ids: readonly string[], sessionId?: string): { ids: string[]; updatedAt: number };
 }
 const NUDGE_TEXT = '上一轮若产生了可复用的结论（决策、踩坑、流程、口径），先 memory_save 记一条再继续；' +
     '不确定是否该长期保留的，用 memory_save(candidate:true) 放进待确认（默认不检索/不注入，用户批准后才生效）；' +
@@ -1456,7 +1457,14 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                             const turn = typeof data.turn === 'number' ? data.turn : undefined;
                             if (memoryGetCall)
                                 markMemoryGetContent(sessionId, memory, event);
-                            noteUsed(sessionId, memoryGetResultIds(event), turn);
+                            const usedIds = memoryGetResultIds(event);
+                            noteUsed(sessionId, usedIds, turn);
+                            if (usedIds.length > 0 && typeof memory.touchWorkingSet === 'function') {
+                                try {
+                                    memory.touchWorkingSet(usedIds, sessionId);
+                                }
+                                catch (error) { noteError("source/memory-inject/src/apply.ts:working-set", error); }
+                            }
                         }
                         if (memorySaveCalls.delete(callId) && memory !== undefined && !isError) {
                             const turn = typeof data.turn === 'number' ? data.turn : undefined;
@@ -2102,13 +2110,18 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                 messageChannels.add('recall');
                 if (sessionId !== undefined) {
                     noteInjected(sessionId, recall.ids, turn);
-                    if (recall.ids.length > 0 && typeof memory.setWorkingSet === 'function') {
+                    if (recall.ids.length > 0 && (typeof memory.touchWorkingSet === 'function' || typeof memory.setWorkingSet === 'function')) {
                         try {
-                            const previous = typeof memory.workingSetIds === 'function'
-                                ? memory.workingSetIds(sessionId)
-                                : [];
-                            const merged = [...new Set([...recall.ids, ...(Array.isArray(previous) ? previous : [])])].slice(0, 50);
-                            memory.setWorkingSet(merged, sessionId);
+                            if (typeof memory.touchWorkingSet === 'function') {
+                                memory.touchWorkingSet(recall.ids, sessionId);
+                            }
+                            else {
+                                const previous = typeof memory.workingSetIds === 'function'
+                                    ? memory.workingSetIds(sessionId)
+                                    : [];
+                                const merged = [...new Set([...recall.ids, ...(Array.isArray(previous) ? previous : [])])].slice(0, 50);
+                                memory.setWorkingSet(merged, sessionId);
+                            }
                         }
                         catch (error) { noteError("source/memory-inject/src/apply.ts:working-set", error); }
                     }

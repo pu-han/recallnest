@@ -5,6 +5,7 @@ import { withFileLock } from './file-lock.ts';
 export interface WorkingSetState {
     ids: string[];
     updatedAt: number;
+    activatedAt?: Record<string, number>;
 }
 interface WorkingSetFile {
     sessions: Record<string, WorkingSetState>;
@@ -12,6 +13,14 @@ interface WorkingSetFile {
 const FILE_NAME = 'working-set.json';
 const MAX_IDS = 50;
 const TTL_MS = 7 * 24 * 3600 * 1000;
+export const WORKING_SET_HALF_LIFE_MS = 6 * 3600 * 1000;
+export const WORKING_SET_PRIMING_BOOST = 0.25;
+export function workingSetActivation(activatedAt: number, now: number = Date.now()): number {
+    if (!Number.isFinite(activatedAt) || !Number.isFinite(now))
+        return 0;
+    const age = Math.max(0, now - activatedAt);
+    return Math.min(1, Math.max(0, 0.5 ** (age / WORKING_SET_HALF_LIFE_MS)));
+}
 export class WorkingSetStore {
     private readonly file: string;
     constructor(root: string) {
@@ -50,15 +59,42 @@ export class WorkingSetStore {
         const state = this.read().sessions[sessionId];
         if (state === undefined || Date.now() - state.updatedAt > TTL_MS)
             return undefined;
-        return { ids: [...state.ids], updatedAt: state.updatedAt };
+        const activatedAt: Record<string, number> = {};
+        for (const id of state.ids) {
+            const at = state.activatedAt?.[id];
+            activatedAt[id] = typeof at === 'number' && Number.isFinite(at) ? at : state.updatedAt;
+        }
+        return { ids: [...state.ids], updatedAt: state.updatedAt, activatedAt };
     }
     set(sessionId: string, ids: readonly string[]): WorkingSetState {
         const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id !== ''))].slice(0, MAX_IDS);
-        const state: WorkingSetState = { ids: unique, updatedAt: Date.now() };
+        const now = Date.now();
+        const activatedAt = Object.fromEntries(unique.map((id) => [id, now]));
+        const state: WorkingSetState = { ids: unique, updatedAt: now, activatedAt };
         this.mutate((file) => {
             file.sessions[sessionId] = state;
         });
         return { ids: [...state.ids], updatedAt: state.updatedAt };
+    }
+    touch(sessionId: string, ids: readonly string[]): WorkingSetState {
+        const previous = this.get(sessionId);
+        const clean = ids.filter((id) => typeof id === 'string' && id !== '');
+        if (clean.length === 0)
+            return previous ?? { ids: [], updatedAt: Date.now(), activatedAt: {} };
+        const now = Date.now();
+        const activatedAt = { ...(previous?.activatedAt ?? {}) };
+        for (const id of clean)
+            activatedAt[id] = now;
+        const merged = [...new Set([...clean, ...(previous?.ids ?? [])])].slice(0, MAX_IDS);
+        const state: WorkingSetState = {
+            ids: merged,
+            updatedAt: now,
+            activatedAt: Object.fromEntries(merged.map((id) => [id, activatedAt[id] ?? now])),
+        };
+        this.mutate((file) => {
+            file.sessions[sessionId] = state;
+        });
+        return { ids: [...state.ids], updatedAt: state.updatedAt, activatedAt: { ...state.activatedAt } };
     }
     clear(sessionId: string): boolean {
         let removed = false;
