@@ -119,6 +119,29 @@ test('memory_get：失效时间字段可见，quality 透传给 provider', async
     assert.equal(seen?.trackUse, true);
     assert.equal(seen?.quality, 4);
 });
+test('memory_get：只为可见记录记使用，范围外记录不更新', async () => {
+    const allowed = { ...record, id: 'allowed-1', scope: PROJECT_SCOPE };
+    const hidden = { ...record, id: 'hidden-1', scope: 'other-scope' };
+    const calls: Array<{ ids: string[]; opts?: { trackUse?: boolean; quality?: number } }> = [];
+    const svc = {
+        ...service,
+        getByIds: (ids: string[], opts?: { trackUse?: boolean; quality?: number }) => {
+            calls.push({ ids: [...ids], ...(opts !== undefined ? { opts } : {}) });
+            return [allowed, hidden].filter((item) => ids.some((id) => item.id === id || item.id.startsWith(id)));
+        },
+        visibilityPolicy: () => ({ level: 'normal' as const, scopes: [{ scope: PROJECT_SCOPE }], source: 'explicit' as const }),
+        accessEvaluator: () => (request: { scope: string }) => request.scope === 'other-scope'
+            ? { allowed: false, reason: 'SCOPE_NOT_IN_RANGE', requestable: false }
+            : { allowed: true, requestable: false },
+    };
+    const tool = memoryGetTool({ getService: () => svc });
+    const result = await tool.execute({ ids: [allowed.id, hidden.id], fields: ['content'], description: '查两条记忆' }, { agent: { session: { id: 's1' } } });
+    assert.deepEqual(result.records.map((item) => item.id), [allowed.id]);
+    assert.equal(calls[0]?.opts?.trackUse ?? false, false, '初次读取不得先记使用');
+    const tracked = calls.filter((call) => call.opts?.trackUse === true);
+    assert.equal(tracked.length, 1, '只记一次使用');
+    assert.deepEqual(tracked[0]!.ids, [allowed.id], '范围外记录不更新');
+});
 test('0.94.0：图增强补召回在工具输出里标记「联想」', () => {
     const value: SearchResult = {
         records: [

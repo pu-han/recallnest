@@ -730,7 +730,7 @@ test('轮末提醒按会话隔离：并发会话不互相抢占，子会话也�
     assert.ok(!(await run('s3', 1)).includes('先 memory_save'), '单步会话不产生提醒');
 });
 
-test('使用反馈：注入过、随后被 memory_get 取用，才触发 trackUse', async () => {
+test('使用反馈：注入过、随后被 memory_get 取用，只记审计，不重复记使用', async () => {
     const calls: Array<{ ids: string[]; opts?: { trackUse?: boolean } }> = [];
     const hit = { record: { ...record(MEM_GET_ID, '发布前检查 devcred 凭据', ['release']), updatedAt: 100 }, score: 0.9 };
     const { handlers, attached } = setup({
@@ -746,9 +746,7 @@ test('使用反馈：注入过、随后被 memory_get 取用，才触发 trackUs
     };
     assert.ok(decision.messages.length > 0, '先注入召回');
     fireMemoryGet(handlers, { session: { id: 's1' } });
-    const tracked = calls.find((call) => call.opts?.trackUse === true);
-    assert.ok(tracked, '被注入后取用应触发 trackUse');
-    assert.deepEqual(tracked!.ids, [MEM_GET_ID]);
+    assert.equal(calls.some((call) => call.opts?.trackUse === true), false, '取用记录由 memory_get 工具自身完成，插件不重复记');
     const usage = attached.current!.list().find((entry) => entry.stage === 'usage_recorded');
     assert.ok(usage, '审计里要有 usage_recorded');
 });

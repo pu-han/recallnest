@@ -54,9 +54,9 @@ jobs:
       - name: 全功能验收（verify:all）
         run: npm run verify:all
 
-      # 图增强多跳评测（纯本地、秒级）：桥接召回与无关记录作为回归参考。
-      - name: 图增强多跳评测（eval:graph）
-        run: npm run eval:graph
+      # 图增强多跳评测（纯本地、秒级）：桥接召回与无关记录设基线门禁。
+      - name: 图增强多跳评测（eval:graph --check）
+        run: npm run eval:graph -- --check
 
       # 检索参数扫描（纯本地、约 2 秒）：把默认值的稳健性留成 CI 日志。
       - name: 检索参数扫描（eval:tune）

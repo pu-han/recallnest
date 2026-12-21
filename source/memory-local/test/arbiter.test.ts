@@ -39,6 +39,22 @@ test('数字变化判 UPDATE（fact-conflict）', () => {
     assert.equal(r.reason, 'fact-conflict');
     assert.equal(r.evidence.numbers, true);
 });
+test('细节不在同一句式：向量相似度够高也不判 fact-conflict', () => {
+    const vectors = new Map<string, ArrayLike<number>>([['n1', [0.8, 0.6]]]);
+    const r = decideWrite({
+        content: '磁盘剩余空间是 20GB',
+        neighbors: [neighbor('n1', '内存上限是 10.4GB')],
+        vector: [1, 0],
+        neighborVectors: vectors,
+        updateThreshold: 0.5,
+        noopThreshold: 0.95,
+        noveltyFloor: 0.1,
+    });
+    assert.equal(r.action, 'ADD');
+    assert.equal(r.reason, 'new-detail');
+    assert.equal(r.evidence.numbers, false);
+    assert.equal(r.evidence.paths, false);
+});
 test('路径变化判 UPDATE（含 Windows 反斜杠路径）', () => {
     const r = decideWrite({
         content: '记忆库位于 /data/local/memory 下',

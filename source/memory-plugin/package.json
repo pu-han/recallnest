@@ -2,7 +2,7 @@
   "name": "@pu-han/recallnest",
   "version": "0.0.1",
   "type": "module",
-  "description": "RecallNest 插件（单包单入口）：provider + 16 个工具 + 4 个随包技能 + 自动召回注入 + 管理面板",
+  "description": "RecallNest 插件（单包单入口）：provider + 16 个工具 + 5 个随包技能 + 自动召回注入 + 管理面板",
   "main": "src/index.ts",
   "types": "src/index.ts",
   "dsh": {

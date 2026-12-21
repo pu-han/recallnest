@@ -494,7 +494,6 @@ export function apply(ctx         , config                     = {}) {
             const injected = injectedBySession.get(sessionId);
             const used = found.map((record) => record.id).filter((id) => injected?.has(id) === true);
             if (used.length > 0) {
-                memory.getByIds (used, { trackUse: true });
                 recordAudit({
                     kind: 'lifecycle', channel: 'lifecycle', stage: 'usage_recorded', outcome: 'success',
                     reasonCode: 'injected_then_used', sessionId,

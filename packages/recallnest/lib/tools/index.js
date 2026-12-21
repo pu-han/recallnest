@@ -1905,10 +1905,7 @@ export function memoryGetTool(opts                    )                         
             const fields = resolveGetFields(args.fields);
             const chars = resolveSummaryChars(args.summaryChars);
             try {
-                const all = service.getByIds(ids, {
-                    trackUse: true,
-                    ...(typeof args.quality === 'number' && Number.isFinite(args.quality) ? { quality: args.quality } : {}),
-                });
+                const all = service.getByIds(ids);
                 const policy = visibilityPolicy(service, agent);
                 const decide = decisionMaker(service, agent);
                 const level = policy?.level ?? 'none';
@@ -1937,6 +1934,12 @@ export function memoryGetTool(opts                    )                         
                 const reason = denied > 0
                     ? withheldReasonFor(decide, policy, deniedRecords.map((record) => ({ scope: record.scope, kind: record.kind })), verdict)
                     : undefined;
+                if (found.length > 0) {
+                    service.getByIds(found.map((record) => record.id), {
+                        trackUse: true,
+                        ...(typeof args.quality === 'number' && Number.isFinite(args.quality) ? { quality: args.quality } : {}),
+                    });
+                }
                 return {
                     records: found.map((r) => pickGetFields(r, fields, chars)),
                     fields,

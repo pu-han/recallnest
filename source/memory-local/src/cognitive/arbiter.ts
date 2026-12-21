@@ -1,4 +1,5 @@
 import { tokenize, cosine } from '../scoring.ts';
+import { alignedDetailConflict } from './contradiction.ts';
 export type WriteAction = 'ADD' | 'UPDATE' | 'NOOP';
 export type WriteReason = 'explicit-supersedes' | 'identical-content' | 'fact-conflict' | 'negation-flip' | 'duplicate' | 'new-detail' | 'below-threshold';
 export interface ArbiterNeighbor {
@@ -161,15 +162,16 @@ export function decideWrite(input: ArbiterInput): ArbiterResult {
     }
     const similarity = Math.round(best.similarity * 1000) / 1000;
     const targetId = best.neighbor.id;
-    const signal = detectFactConflict(best.neighbor.content, input.content);
-    const evidence: ArbiterEvidence = { numbers: signal.numbers, paths: signal.paths, negation: signal.negation };
+    const aligned = alignedDetailConflict(best.neighbor.content, input.content);
+    const negation = hasNegationFlip(best.neighbor.content, input.content);
+    const evidence: ArbiterEvidence = { numbers: aligned.numeric, paths: aligned.path, negation };
     if (normalizeText(best.neighbor.content) === normalizeText(input.content)) {
         return { action: 'NOOP', targetId, similarity, reason: 'identical-content', evidence };
     }
-    if (similarity >= updateThreshold && (signal.numbers || signal.paths)) {
+    if (similarity >= updateThreshold && (aligned.numeric || aligned.path)) {
         return { action: 'UPDATE', targetId, similarity, reason: 'fact-conflict', evidence };
     }
-    if (similarity >= updateThreshold && signal.negation) {
+    if (similarity >= updateThreshold && negation) {
         return { action: 'UPDATE', targetId, similarity, reason: 'negation-flip', evidence };
     }
     if (similarity >= noopThreshold) {

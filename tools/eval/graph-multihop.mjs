@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
  * 图增强多跳召回评测：合成语料对比图增强开/关的桥接召回率与无关记录数。
- * 离线、确定性；退出码恒 0。
+ * 离线、确定性；默认退出码 0，--check 时对比基线，回退则非 0。
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LocalMemoryService } from '../../source/memory-local/src/index.ts'
 
 const TOPICS = 20
 const TOP_K = 5
+const CHECK = process.argv.includes('--check')
 
 function buildCorpus() {
   const records = []
@@ -92,6 +93,25 @@ console.log(`
 | 平均无关记录数 | ${off.extraHits.toFixed(2)} | ${on.extraHits.toFixed(2)} |
 
 > 说明：桥接记录 B 不含查询词、与查询的整句余弦也低，只有图增强（共享实体 + PPR 多跳）
-> 能召回。分数只对本合成集与当前参数有效，不代表其它语料；本脚本退出码恒 0。
+> 能召回。分数只对本合成集与当前参数有效，不代表其它语料。
 `)
+if (CHECK) {
+  const baseline = JSON.parse(readFileSync(new URL('./graph-baseline.json', import.meta.url), 'utf8'))
+  const tolerance = Number.isFinite(baseline.tolerance) ? baseline.tolerance : 0.05
+  const metrics = baseline.metrics
+  const failures = []
+  if (on.bridgeRecall < metrics.onBridgeRecall - tolerance)
+    failures.push(`图开桥接召回 ${pct(on.bridgeRecall)} 低于基线 ${pct(metrics.onBridgeRecall)}`)
+  if (off.bridgeRecall > metrics.offBridgeRecall + tolerance)
+    failures.push(`图关桥接召回 ${pct(off.bridgeRecall)} 高于基线 ${pct(metrics.offBridgeRecall)}`)
+  if (on.extraHits > metrics.onExtraHits + tolerance)
+    failures.push(`图开无关命中 ${on.extraHits.toFixed(2)} 高于基线 ${metrics.onExtraHits}`)
+  if (off.extraHits > metrics.offExtraHits + tolerance)
+    failures.push(`图关无关命中 ${off.extraHits.toFixed(2)} 高于基线 ${metrics.offExtraHits}`)
+  if (failures.length > 0) {
+    console.error(`基线检查失败：\n- ${failures.join('\n- ')}`)
+    process.exit(1)
+  }
+  console.log('基线检查通过。')
+}
 process.exit(0)

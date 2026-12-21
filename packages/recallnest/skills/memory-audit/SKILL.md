@@ -11,6 +11,8 @@ description: 排查记忆系统为什么没召回、为什么注入了某条、�
 - 作用域：目标记录是否在本次检索的 scope 里（`memory_scopes` list 看目录）。
 - 可见性：是否被 `memory_block` 屏蔽、是否属于已归档 session、是否已过期。
 - 退役：是否被新版本 `supersedes`（用 `memory_diff` 看链）。
+- 失效：是否被自动冲突裁决写入了 `validUntil`（用 `memory_get` 的 fields 取 `validFrom`/`validUntil`，或看面板「审计」的冲突裁决）。互补记录不应互相失效。
+- 候选：被自动抽取的 `candidate:true` 记录默认不检索，需在面板「记录 → 待确认」批准。
 - 检索模式：调用 `memory_search` 后看返回是否只有关键词命中；如果语义通道没参与，通常是向量服务未就绪。
 - 词法：中文单字、功能词查询会被词法通道拒掉，换实义词再试。
 

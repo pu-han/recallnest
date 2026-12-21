@@ -18,6 +18,13 @@ test('随包技能 frontmatter 合法、name 与目录名一致、引用了 exam
     assert.match(skill, /references\/examples\.md/, '正文要引导模型在写脚本前看范例');
     assert.doesNotMatch(skill, /disableModelInvocation|modelInvocable/);
 });
+test('memory-evolve 随包技能存在且 frontmatter 合法', () => {
+    const skill = readFileSync(join(root, 'source', 'memory-plugin', 'skills', 'memory-evolve', 'SKILL.md'), 'utf8');
+    assert.ok(skill.startsWith('---\n'));
+    assert.match(skill, /^description: .+/m);
+    assert.match(skill, /candidate:true/);
+    assert.match(skill, /memory_insight report/);
+});
 test('工具描述引导 Agent 加载 memory-hook-scripts 技能', () => {
     const toolSrc = readFileSync(join(root, 'source', 'tool-memory', 'src', 'index.ts'), 'utf8');
     assert.match(toolSrc, /memory-hook-scripts/, 'memory_hooks / memory_save 的 description 要点名技能名');
