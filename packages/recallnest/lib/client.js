@@ -2755,8 +2755,7 @@ window.__ModuleLoader__.load({
                 key: 'extract', title: 'LLM 自动抽取',
                 desc: '每轮对话结束后用模型提炼值得长期保存的候选记忆（默认关闭）；候选进入待确认队列，批准后才生效。',
                 fields: [
-                    { k: 'enabled', label: '启用', type: 'bool', hint: '默认关闭；开启后每轮结束会调用一次模型。' },
-                    { k: 'model', label: '模型', type: 'text', hint: '留空 = 当前接入的默认模型；也可以填 provider/model（例如 deepseek-official/deepseek-chat）。' },
+                    { k: 'enabled', label: '启用', type: 'bool', hint: '默认关闭；开启后每轮结束会用当前 DSH 模型调用一次。' },
                     { k: 'scope', label: '写入作用域', type: 'select', options: [{ value: 'project', label: 'project（当前工作区）' }, { value: 'global', label: 'global（全局）' }], hint: 'project = 当前工作区（没有工作区时落 global）；global = 全局。' },
                     { k: 'maxItems', label: '每次最多候选', type: 'num', min: 1, max: 10, step: 1, hint: '每轮最多产生几条候选记忆。' },
                     { k: 'minChars', label: '最小对话字数', type: 'num', min: 100, max: 5000, step: 50, hint: '一轮对话少于这个字数就不调用模型。' },
@@ -2767,8 +2766,7 @@ window.__ModuleLoader__.load({
                 key: 'selfTune', title: 'LLM 自动调参',
                 desc: '让模型根据健康报告、审计统计与候选积压自动调整召回/摘要/抽取等参数；只允许白名单参数，越界会夹紧，改动写入审计。',
                 fields: [
-                    { k: 'enabled', label: '启用', type: 'bool', hint: '默认关闭；启用后按间隔自动运行一次参数调整。' },
-                    { k: 'model', label: '模型', type: 'text', hint: '留空 = 当前接入的默认模型；也可填 provider/model。' },
+                    { k: 'enabled', label: '启用', type: 'bool', hint: '默认关闭；启用后按间隔自动运行一次参数调整，使用当前 DSH 模型。' },
                     { k: 'intervalHours', label: '调整间隔（小时）', type: 'num', min: 1, max: 168, step: 1, hint: '两次自动调参的最小间隔（进程内计时，重启后重新开始）。' },
                     { k: 'maxChanges', label: '每次最多调整项', type: 'num', min: 1, max: 10, step: 1, hint: '一次最多改几个参数。' },
                 ],
@@ -2777,8 +2775,7 @@ window.__ModuleLoader__.load({
                 key: 'replay', title: 'LLM 回放巩固',
                 desc: '按 utility×不稳定×冲突×新鲜度采样记忆，让模型合并或抽象出候选记忆；只写入待确认队列，批准才生效。',
                 fields: [
-                    { k: 'enabled', label: '启用', type: 'bool', hint: '默认关闭；启用后按间隔自动回放。' },
-                    { k: 'model', label: '模型', type: 'text', hint: '留空 = 当前接入的默认模型；也可填 provider/model。' },
+                    { k: 'enabled', label: '启用', type: 'bool', hint: '默认关闭；启用后按间隔自动回放，使用当前 DSH 模型。' },
                     { k: 'intervalHours', label: '回放间隔（小时）', type: 'num', min: 1, max: 168, step: 1, hint: '两次回放的最小间隔（进程内计时）。' },
                     { k: 'maxItems', label: '每次最多候选', type: 'num', min: 1, max: 10, step: 1, hint: '一次回放最多产出几条候选。' },
                     { k: 'batchSize', label: '回放取样条数', type: 'num', min: 2, max: 30, step: 1, hint: '每次取多少条记忆交给模型复盘。' },
@@ -2788,8 +2785,7 @@ window.__ModuleLoader__.load({
                 key: 'induction', title: 'LLM 归纳（重复经历）',
                 desc: '把共享标签/类型的重复 episode 聚类成模式，再让模型归纳成规则/流程候选；只进待确认队列。',
                 fields: [
-                    { k: 'enabled', label: '启用', type: 'bool', hint: '默认关闭；启用后按间隔自动归纳。' },
-                    { k: 'model', label: '模型', type: 'text', hint: '留空 = 当前接入的默认模型；也可填 provider/model。' },
+                    { k: 'enabled', label: '启用', type: 'bool', hint: '默认关闭；启用后按间隔自动归纳，使用当前 DSH 模型。' },
                     { k: 'intervalHours', label: '归纳间隔（小时）', type: 'num', min: 1, max: 168, step: 1, hint: '两次归纳的最小间隔（进程内计时）。' },
                     { k: 'minEpisodes', label: '最少重复次数', type: 'num', min: 2, max: 10, step: 1, hint: '至少多少个相似 episode 才归纳出一条模式。' },
                     { k: 'maxItems', label: '每次最多候选', type: 'num', min: 1, max: 5, step: 1, hint: '一次归纳最多产出几条候选。' },

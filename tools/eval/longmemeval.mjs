@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 /**
- * LongMemEval / LoCoMo 风格的“长对话记忆”本地评测：
- *   - 内置可复现合成长对话（多 session、多 session 证据、时间窗、知识更新、拒答），
- *     衡量 evidence recall@1/@5、MRR、evidenceRecall@5、abstention；
- *   - 也可用 --dataset 传入外部 LongMemEval/LoCoMo 风格 JSON（corpus/questions，schema 见 README）。
- * 纯本地、向量关闭、确定性；--write 写基线，--check 与基线比对（回退才失败）。
+ * LongMemEval / LoCoMo 风格的长对话记忆评测：内置合成的多 session 语料（时间窗、知识更新、拒答），
+ * 衡量 recall@1/@5、MRR、evidenceRecall@5、abstention。纯本地、向量关闭、确定性。
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,31 +35,26 @@ function buildSyntheticDataset() {
       add({ content: `日常记录 会话${session}：${distractWords[(session + line) % distractWords.length]} 相关安排已登记，条目 ${session}-${line}。`, kind: 'note', tags: ['长评测', '日常'], episodeId: `daily-${session}` })
     }
   }
-  // 1. 单会话事实抽取
   const single1 = add({ content: '发布窗口记录：蓝鲸项目的发布窗口是周五晚上九点，验证词是静海-阿尔法。', kind: 'fact', tags: ['长评测', 'single'], episodeId: 'single-1' })
   const single2 = add({ content: '备份策略记录：数据库备份只保留最近十四天，归档存放在冷库七号。', kind: 'fact', tags: ['长评测', 'single'], episodeId: 'single-2' })
   questions.push({ id: 'q-single-1', category: 'single-session', query: '蓝鲸项目 发布窗口 验证词', answerIds: [single1] })
   questions.push({ id: 'q-single-2', category: 'single-session', query: '数据库备份 保留 十四天 冷库七号', answerIds: [single2] })
-  // 2. 多会话证据：两个负责人分别在不同 session
   const multiA = add({ content: '跨会话记录：星图项目的前端负责人是陈默。', kind: 'fact', tags: ['长评测', 'multi'], episodeId: 'multi-a' })
   const multiB = add({ content: '跨会话记录：星图项目的后端负责人是林澈。', kind: 'fact', tags: ['长评测', 'multi'], episodeId: 'multi-b' })
   const multiC = add({ content: '跨会话记录：霜叶项目的数据库负责人是周岸。', kind: 'fact', tags: ['长评测', 'multi'], episodeId: 'multi-c' })
   const multiD = add({ content: '跨会话记录：霜叶项目的客户端负责人是陆遥。', kind: 'fact', tags: ['长评测', 'multi'], episodeId: 'multi-d' })
   questions.push({ id: 'q-multi-1', category: 'multi-session', query: '星图项目 前端负责人 后端负责人', answerIds: [multiA, multiB] })
   questions.push({ id: 'q-multi-2', category: 'multi-session', query: '霜叶项目 数据库负责人 客户端负责人', answerIds: [multiC, multiD] })
-  // 3. 时间有效期：两个版本不重叠的窗口
   const temporalOld = add({ content: '冬季值班表：时间窗内的值班负责人是周岸。', kind: 'fact', tags: ['长评测', 'temporal'], validFrom: now - 1000, validUntil: now + 5000 })
   const temporalNew = add({ content: '春季值班表：时间窗内的值班负责人是陆遥。', kind: 'fact', tags: ['长评测', 'temporal'], validFrom: now + 5000, validUntil: now + 9000 })
   add({ content: '数据保留策略：时间窗内的保留周期是三十天。', kind: 'fact', tags: ['长评测', 'temporal'], validFrom: now - 1000, validUntil: now + 2000 })
   add({ content: '数据保留策略：时间窗内的保留周期是九十天。', kind: 'fact', tags: ['长评测', 'temporal'], validFrom: now + 2000, validUntil: now + 6000 })
   questions.push({ id: 'q-temporal-old', category: 'temporal', query: '值班表 时间窗 值班负责人', answerIds: [temporalOld], asOf: now + 1000 })
   questions.push({ id: 'q-temporal-new', category: 'temporal', query: '值班表 时间窗 值班负责人', answerIds: [temporalNew], asOf: now + 6000 })
-  // 4. 知识更新：新记录 supersedes 旧记录
   const updateOld = add({ content: '发布负责人记录：发布负责人是陈默。', kind: 'fact', tags: ['长评测', 'update'], episodeId: 'update-1' })
   add({ content: '发布负责人记录：发布负责人改为林澈。', kind: 'fact', tags: ['长评测', 'update'], episodeId: 'update-1', supersedes: updateOld })
   const updateQuestion = { id: 'q-update-1', category: 'knowledge-update', query: '发布负责人记录 发布负责人', answerIds: [] }
   questions.push(updateQuestion)
-  // 5. 拒答：语料中不存在
   questions.push({ id: 'q-abstain-1', category: 'abstention', query: '量子香蕉星际税率', answerIds: [] })
   questions.push({ id: 'q-abstain-2', category: 'abstention', query: '火星热带雨林气候', answerIds: [] })
   // 更新题答案：取最新一条被 supersedes 的记录 id

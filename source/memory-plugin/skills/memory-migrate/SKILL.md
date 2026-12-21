@@ -6,7 +6,7 @@ description: 迁移记忆库或更换向量模型：导出、校验、重建向�
 
 ## 导出
 
-- 面板「记录 → 导入导出」或工具 `memory_export`（按 scope 导出 JSONL）。
+- 面板「记录 → 导入导出」（按 scope 导出 JSONL）。
 - 导出前 `memory_repair` mode=check，坏行先修再导。
 
 ## 换模型重建向量

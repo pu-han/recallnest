@@ -111,7 +111,6 @@ export function parseExtraction(raw: string, maxItems: number): ExtractedCandida
 }
 export interface ExtractionConfig {
     enabled: boolean;
-    model: string;
     scope: 'project' | 'global';
     maxItems: number;
     minChars: number;
@@ -246,22 +245,11 @@ export async function runExtraction(deps: ExtractionRunDeps): Promise<{
     }
     if (typeof deps.stream !== 'function' || typeof deps.save !== 'function')
         return skip('llm_unavailable');
-    let provider = '';
-    let model = '';
-    if (cfg.model !== '' && cfg.model !== 'default') {
-        const cut = cfg.model.indexOf('/');
-        if (cut <= 0 || cut >= cfg.model.length - 1)
-            return skip('bad_model');
-        provider = cfg.model.slice(0, cut).trim();
-        model = cfg.model.slice(cut + 1).trim();
-    }
-    else {
-        const selection = deps.defaultSelection?.();
-        if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string')
-            return skip('no_model');
-        provider = selection.provider;
-        model = selection.model;
-    }
+    const selection = deps.defaultSelection?.();
+    if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string')
+        return skip('no_model');
+    const provider = selection.provider;
+    const model = selection.model;
     try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 60000);

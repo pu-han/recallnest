@@ -1,6 +1,6 @@
 {
   "name": "@pu-han/recallnest",
-  "version": "0.0.4",
+  "version": "0.0.4.1",
   "private": true,
   "description": "DeepSeek Harness 记忆系统（单包单入口）：16 个工具 + 4 个随包技能；自研 MDK 内核（激活场/联想可塑性/惊奇门控/回放巩固/元认知）+ Episode→Event→Fact 事件图谱 + 重复经历归纳；4 路召回（BM25/向量/PPR 图/PRF）+ RRF；JSONL + 审计链 + 默认 PII 加密；Android/Termux、Linux、macOS、Windows。",
   "icon": "./packages/recallnest/icon.png",
@@ -18,8 +18,6 @@
     "packages/recallnest/skills/",
     "packages/recallnest/cordis.patch.yml",
     "packages/recallnest/icon.png",
-    "packages/recallnest/README.md",
-    "packages/recallnest/CHANGELOG.md",
     "packages/recallnest/LICENSE"
   ],
   "dsh": {
@@ -73,13 +71,10 @@
   },
   "license": "MIT",
   "scripts": {
-    "build": "node tools/build-single-package.mjs --scope @pu-han --version 0.0.4 --repo https://github.com/pu-han/recallnest",
-    "build:split": "node tools/build-npm-packages.mjs --scope @pu-han --version 0.0.4 --repo https://github.com/pu-han/recallnest --repo-dir packages/recallnest --out .build && node tools/place-built.mjs",
-    "verify": "node tools/build-single-package.mjs --scope @pu-han --version 0.0.4 --repo https://github.com/pu-han/recallnest --out .verify --no-place",
-    "verify:split": "node tools/verify-installed-packages.mjs . --scope @pu-han",
+    "build": "node tools/build-single-package.mjs --scope @pu-han --version 0.0.4.1 --repo https://github.com/pu-han/recallnest",
+    "verify": "node tools/build-single-package.mjs --scope @pu-han --version 0.0.4.1 --repo https://github.com/pu-han/recallnest --out .verify --no-place",
     "test": "node --experimental-strip-types --test source/*/test/*.test.ts",
     "doctor": "node --experimental-strip-types tools/doctor.mjs",
-    "check:docs": "node tools/check-docs.mjs",
     "check:dead": "node tools/check-dead-exports.mjs",
     "check:boundaries": "node tools/check-boundaries.mjs",
     "check:artifact": "node tools/check-artifact.mjs",
@@ -104,7 +99,6 @@
     "bench:retrieval": "node --experimental-strip-types tools/bench-retrieval.mjs",
     "bench:gate": "node tools/bench-gate.mjs"
   },
-  "homepage": "https://pu-han.github.io/recallnest/",
   "bugs": {
     "url": "https://github.com/pu-han/recallnest/issues"
   },

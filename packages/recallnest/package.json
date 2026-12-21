@@ -1,6 +1,6 @@
 {
   "name": "@pu-han/recallnest",
-  "version": "0.0.4",
+  "version": "0.0.4.1",
   "description": "DeepSeek Harness 记忆系统（单包单入口）：16 个工具 + 4 个随包技能；自研 MDK 内核（激活场/联想可塑性/惊奇门控/回放巩固/元认知）+ Episode→Event→Fact 事件图谱 + 重复经历归纳；4 路召回（BM25/向量/PPR 图/PRF）+ RRF；JSONL + 审计链 + 默认 PII 加密；Android/Termux、Linux、macOS、Windows。",
   "icon": "./icon.png",
   "type": "module",
@@ -18,9 +18,6 @@
     "cordis.patch.yml",
     "icon.svg",
     "icon.png",
-    "README.md",
-    "CHANGELOG.md",
-    "IMPROVEMENTS.md",
     "LICENSE"
   ],
   "dsh": {
@@ -55,7 +52,6 @@
     "url": "git+https://github.com/pu-han/recallnest",
     "directory": "packages/recallnest"
   },
-  "homepage": "https://github.com/pu-han/recallnest#readme",
   "bugs": {
     "url": "https://github.com/pu-han/recallnest/issues"
   },
@@ -83,5 +79,5 @@
     "node": ">=22.13.0"
   },
   "license": "MIT",
-  "sourceDigest": "969dcf3a06138fe7946d64cc44f0de315f09709e3aea019f25b81a9d78cae17a"
+  "sourceDigest": "4bdc144cd78c1f4916ae5ee72a5f73fb2af38df73e4fd7697468cf08eb8445d3"
 }

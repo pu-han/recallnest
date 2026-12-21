@@ -1,6 +1,6 @@
 import { clamp01, isTombstonedRecord, normalizeContent, type CognitiveFields, type MemoryRecord, type MemoryStore, } from '../store.ts';
-import { CONFLICT_MIN_SIMILARITY, hasCriticalDetailConflict } from './conflict.ts';
-import { assessContradiction, CONTRADICTION_MEDIUM, type ContradictionAssessment } from './contradiction.ts';
+import { CONFLICT_MIN_SIMILARITY } from './conflict.ts';
+import { assessContradiction, CONTRADICTION_MEDIUM, hasAlignedCriticalDetailConflict, type ContradictionAssessment } from './contradiction.ts';
 const DAY_MS = 86400000;
 export const FRESH_WINDOW_DAYS = 3;
 export const FRESH_BONUS = 0.12;
@@ -65,7 +65,7 @@ export function planValidityOnConflict(input: ValidityConflictInput): ValidityPl
     if (similarity < min) {
         return { invalidateOld: false, validUntil: undefined, reason: 'unrelated', ...base };
     }
-    const critical = hasCriticalDetailConflict(old.content, input.newContent);
+    const critical = hasAlignedCriticalDetailConflict(old.content, input.newContent);
     if (critical && assessment.confidence >= CONTRADICTION_MEDIUM) {
         return { invalidateOld: true, validUntil: now, reason: 'critical-detail-conflict', ...base };
     }

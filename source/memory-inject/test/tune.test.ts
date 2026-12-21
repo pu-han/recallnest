@@ -11,10 +11,10 @@ test('LLM 自动调参：默认关闭并按边界归一化配置', () => {
     assert.equal(defaultInjectSettings.selfTune.intervalHours, 24);
     assert.equal(defaultInjectSettings.selfTune.maxChanges, 5);
     const normalized = normalizeInjectSettings({
-        selfTune: { enabled: true, model: '  prov/model ', intervalHours: 999, maxChanges: 99 },
+        selfTune: { enabled: true, intervalHours: 999, maxChanges: 99 },
     });
     assert.equal(normalized.selfTune.enabled, true);
-    assert.equal(normalized.selfTune.model, 'prov/model');
+    assert.equal('model' in normalized.selfTune, false);
     assert.equal(normalized.selfTune.intervalHours, 168);
     assert.equal(normalized.selfTune.maxChanges, 10);
 });
@@ -102,7 +102,7 @@ test('runTune：真实调用可注入模型流并产出白名单补丁；无模�
     };
     let seen = { provider: '', model: '' };
     const ok = await runTune({
-        cfg: { model: '', maxChanges: 5 }, settings,
+        cfg: { maxChanges: 5 }, settings,
         input: { current: { recall: settings.recall }, health: { score: 0.8 }, audit: {}, maxChanges: 5 },
         defaultSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
         stream: (options) => {
@@ -117,23 +117,32 @@ test('runTune：真实调用可注入模型流并产出白名单补丁；无模�
     assert.equal(seen.model, 'deepseek-chat');
     assert.deepEqual(ok.result?.patch, { recall: { topK: 9 } });
     const noChange = await runTune({
-        cfg: { model: 'p/m', maxChanges: 5 }, settings, input: {},
+        cfg: { maxChanges: 5 }, settings, input: {},
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
         stream: () => (async function* () { yield { type: 'text-delta', text: '{"changes":[]}' }; })(),
     });
     assert.equal(noChange.status, 'no_change');
     const badOutput = await runTune({
-        cfg: { model: 'p/m', maxChanges: 5 }, settings, input: {},
+        cfg: { maxChanges: 5 }, settings, input: {},
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
         stream: () => (async function* () { yield { type: 'text-delta', text: '不是 JSON' }; })(),
     });
     assert.equal(badOutput.status, 'failed');
     assert.equal(badOutput.reasonCode, 'bad_output');
     const failed = await runTune({
-        cfg: { model: 'p/m', maxChanges: 5 }, settings, input: {},
+        cfg: { maxChanges: 5 }, settings, input: {},
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
         stream: () => (async function* () { throw new Error('boom'); })(),
     });
     assert.equal(failed.status, 'failed');
     assert.equal(failed.reasonCode, 'tune_failed');
-    const noModel = await runTune({ cfg: { model: '', maxChanges: 5 }, settings, input: {} });
+    const noModel = await runTune({
+        cfg: { maxChanges: 5 }, settings, input: {},
+        stream: () => (async function* () { yield { type: 'text-delta', text: '{"changes":[]}' }; })(),
+    });
     assert.equal(noModel.status, 'skipped');
-    assert.equal(noModel.reasonCode, 'llm_unavailable');
+    assert.equal(noModel.reasonCode, 'no_model');
+    const noStream = await runTune({ cfg: { maxChanges: 5 }, settings, input: {} });
+    assert.equal(noStream.status, 'skipped');
+    assert.equal(noStream.reasonCode, 'llm_unavailable');
 });

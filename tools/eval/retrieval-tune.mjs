@@ -1,21 +1,7 @@
 #!/usr/bin/env node
 /**
- * 检索参数扫描 / 调参（0.77.0）—— 离线、确定性、零依赖。
- *
- * 目的：回答「图增强/语义层这些参数到底该取多少」。用三类合成查询分别衡量：
- *   - bridge      实体桥接多跳：查询词只在 A，B 只与 A 共享实体 → 考验图增强；
- *   - exact       精确标识符：一段唯一 token → 考验词法不被图/偏好干扰；
- *   - consolidated 巩固产物：原始记录 + 带 consolidated 标记的提炼记录 → 考验语义层偏好。
- *
- * 单因子扫描（其余参数固定为当前默认）：
- *   graphExpansion.weight  ∈ {0.4, 0.6, 0.8, 1.0, 1.2}
- *   graphExpansion.seedCount ∈ {3, 6, 9}
- *   graphExpansion.minRelative ∈ {0.02, 0.08, 0.15}
- *   semanticLayerBoost     ∈ {0, 0.04, 0.1, 0.2}
- *
- * 输出 Markdown 表格与「综合分最高」的建议值；退出码恒 0（纯本地，不联网）。
- *
- * 用法：npm run eval:tune
+ * 检索参数单因子扫描（图增强 / 语义层偏好 / PRF）：合成语料上比较各取值的召回、噪声与综合分。
+ * 离线、确定性；退出码恒 0。
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -63,7 +49,6 @@ function buildCorpus() {
     records.push({ key: `prb${i}`, content: `deploy${i}.sh 支持 --dry-run 预演，避免线上问题`, kind: 'prfTarget', topic: i })
     queries.push({ text: `ph${i}`, kind: 'prf', topic: i })
   }
-  // 噪声
   for (let n = 0; n < 5; n++) records.push({ key: `noise${n}`, content: `无关记录 ${n}：今天天气不错，随手记一笔`, kind: 'noise', topic: -1 })
   return { records, queries }
 }
@@ -77,9 +62,10 @@ async function evaluate(overrides) {
   const svc = new LocalMemoryService({
     storeDir: dir,
     scopes: { global: true, project: true },
+    cognitive: { arbiter: { enabled: false } },
     retrieval: {
-      // 参数扫描只看 词法 + 图增强 + 语义层偏好：关掉向量通道，避免嵌入服务的
-      // 跨主题相似度噪声掩盖参数差异（向量是独立通道，不在本次扫描范围内）。
+      // 参数扫描只看词法 + 图增强 + 语义层偏好：关掉向量通道，避免嵌入服务的
+      // 跨主题相似度噪声掩盖参数差异。
       vector: { enabled: false },
       graphExpansion: {
         enabled: true, minRecords: 4, seedCount: 6, limit: 6, minRelative: 0.08, weight: 0.8,
@@ -155,11 +141,12 @@ const pct = (value) => `${(value * 100).toFixed(1)}%`
 const composite = (m) => 0.35 * m.bridgeRecall + 0.25 * m.exactTop1 + 0.15 * m.consolidatedTop1 + 0.25 * m.prfRecall
 
 async function evaluateSmallLibrary(graphEnabled) {
-  // 18 条记录（< 4×minRecords=24）→ 触发 0.86 的小库保守预算。
+  // 18 条记录（< 4×minRecords=24）→ 触发小库保守预算。
   const dir = mkdtempSync(join(tmpdir(), 'dsh-eval-small-'))
   const svc = new LocalMemoryService({
     storeDir: dir,
     scopes: { global: true, project: true },
+    cognitive: { arbiter: { enabled: false } },
     retrieval: {
       vector: { enabled: false },
       // 隔离图通道：关掉 PRF，否则小库上 PRF 也会把 B 捞回来，测不出图增强本身。
@@ -289,7 +276,7 @@ console.log(`| 平均每条字数 | ${impressionDynamic.avg.toFixed(1)} | ${impr
 console.log(`| 行数 | ${impressionDynamic.lines} | ${impressionFixed.lines} |`)
 console.log('')
 
-// 小库场景：验证 0.86 的自适应预算（记录数 < 24 时最多补 3 条）没有牺牲桥接召回。
+// 小库场景：验证自适应预算（记录数 < 24 时最多补 3 条）没有牺牲桥接召回。
 const smallOff = await evaluateSmallLibrary(false)
 const smallOn = await evaluateSmallLibrary(true)
 console.log(`### 小库场景（18 条记录，< 4×minRecords → 自适应预算生效）\n`)

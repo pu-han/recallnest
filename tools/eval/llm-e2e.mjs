@@ -1,11 +1,7 @@
 #!/usr/bin/env node
 /**
- * LLM 真实模型端到端评测：runExtraction(抽取→惊奇门控→候选) + runTune(统计→模型→白名单补丁→生效)。
- * 需要 OpenAI 兼容 chat/completions 端点：
- *   DSH_EVAL_LLM_ENDPOINT=https://.../v1/chat/completions
- *   DSH_EVAL_LLM_MODEL=模型名
- *   DSH_EVAL_LLM_API_KEY=可选
- * 未配置时打印 SKIP 并 exit 0（CI 安全）。
+ * LLM 真实模型端到端评测：runExtraction（抽取→惊奇门控→候选）+ runTune（统计→模型→白名单补丁→生效）。
+ * 需要 OpenAI 兼容端点（DSH_EVAL_LLM_ENDPOINT / DSH_EVAL_LLM_MODEL）；未配置时 SKIP 并 exit 0。
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -67,7 +63,7 @@ let failed = false
 try {
   await svc.save({ scope: 'global', kind: 'fact', content: '发布窗口是周五晚上九点，负责人陈默。' })
   const extractionAudits = []
-  const extractCfg = { enabled: true, model: '', scope: 'global', maxItems: 3, minChars: 10, maxPerDay: 20 }
+  const extractCfg = { enabled: true, scope: 'global', maxItems: 3, minChars: 10, maxPerDay: 20 }
   const extraction = await runExtraction({
     cfg: extractCfg,
     transcript: [{ role: 'user', text: '记住：发布前必须跑全量测试，部署负责人改成了林澈，发布窗口改到周六上午十点。另外提醒：发布窗口是周五晚上九点。' }],
@@ -108,7 +104,7 @@ try {
     maxChanges: 5,
   }
   const tuneOutcome = await runTune({
-    cfg: { model: '', maxChanges: 5 },
+    cfg: { maxChanges: 5 },
     settings,
     input: tuneInput,
     defaultSelection: () => ({ provider: 'e2e', model }),

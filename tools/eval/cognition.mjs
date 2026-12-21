@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 认知基准 v1：干扰回忆、延迟回忆、冲突消解、时间有效期、候选隔离、前瞻记忆。
- * 全部用 LocalMemoryService 跑真实检索/存储路径（向量关闭，固定数据），无网络、可复现。
+ * 认知基准：干扰回忆、延迟回忆、冲突消解、时间有效期、候选隔离、前瞻记忆。
+ * 用 LocalMemoryService 跑真实检索/存储路径（向量关闭，固定数据），离线可复现。
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -205,12 +205,6 @@ async function paraphraseScenario() {
   })
 }
 
-
-
-
-
-
-
 async function metaFeedbackScenario() {
   return withService(async (svc) => {
     for (let i = 0; i < 4; i += 1) {
@@ -232,8 +226,9 @@ async function metaFeedbackScenario() {
 async function autoStructureScenario() {
   return withService(async (svc) => {
     const result = await runExtraction({
-      cfg: { enabled: true, model: 'p/m', scope: 'global', maxItems: 3, minChars: 10, maxPerDay: 20 },
+      cfg: { enabled: true, scope: 'global', maxItems: 3, minChars: 10, maxPerDay: 20 },
       transcript: [{ role: 'user', text: '记住：周日发布事故，先 redis 超时后回滚完成。' }],
+      defaultSelection: () => ({ provider: 'p', model: 'm' }),
       stream: () => (async function* () {
         yield { type: 'text-delta', text: '[{"content":"发布事故：redis 超时","kind":"fact","episodeId":"ep-auto","eventAt":"2026-12-20T10:00:00+08:00"},{"content":"发布事故：回滚完成","kind":"fact","episodeId":"ep-auto","eventAt":"2026-12-20T10:20:00+08:00"}]' }
       })(),
@@ -263,7 +258,7 @@ async function analogyScenario() {
 async function inductionScenario() {
   const saves = []
   await runInduction({
-    cfg: { enabled: true, model: 'p/m', intervalHours: 24, minEpisodes: 3, maxItems: 2 },
+    cfg: { enabled: true, intervalHours: 24, minEpisodes: 3, maxItems: 2 },
     records: [
       { id: 'p-a1', episodeId: 'ep-a', kind: 'procedure', tags: ['部署', '发布'], content: '周五晚部署' },
       { id: 'p-b1', episodeId: 'ep-b', kind: 'procedure', tags: ['部署', '发布'], content: '周五晚部署' },
@@ -320,7 +315,7 @@ async function metacognitionScenario() {
 async function replayScenario() {
   const saves = []
   await runReplay({
-    cfg: { enabled: true, model: 'p/m', intervalHours: 24, maxItems: 3, batchSize: 8 },
+    cfg: { enabled: true, intervalHours: 24, maxItems: 3, batchSize: 8 },
     records: [
       { id: 'rec-a', content: '发布窗口是周五晚上九点。', kind: 'fact', importance: 0.7, createdAt: Date.now() },
       { id: 'rec-b', content: '发布前要跑全量测试。', kind: 'procedure', importance: 0.8, createdAt: Date.now() },
@@ -342,7 +337,7 @@ async function replayScenario() {
 async function surpriseGateScenario() {
   const saves = []
   const result = await runExtraction({
-    cfg: { enabled: true, model: 'p/m', scope: 'global', maxItems: 5, minChars: 1, maxPerDay: 5 },
+    cfg: { enabled: true, scope: 'global', maxItems: 5, minChars: 1, maxPerDay: 5 },
     transcript: [{ role: 'user', text: '记住：已知事实保持原样，全新事实是本周要完成可靠性重构。' }],
     defaultSelection: () => ({ provider: 'p', model: 'm' }),
     probe: async ({ content }) => ({ maxSimilarity: content.includes('已知') ? 0.95 : 0.1 }),

@@ -227,3 +227,20 @@ test('工作集里已过期的记录不会被注入', async () => {
     assert.equal(text!.includes('已过期的旧结论'), false, '过期记录不能进上下文');
     assert.ok(text!.includes('普通召回内容'));
 });
+test('工作集只注入当前可见作用域和类型内的记录', async () => {
+    const search = async () => [] as MemoryHit[];
+    const allowed = { id: 'ws-ok', scope: 'project:t', kind: 'note', content: '允许的工作集记忆', tags: [], createdAt: 1, updatedAt: 1, importance: 0.8 } as never;
+    const otherScope = { id: 'ws-scope', scope: 'project:other', kind: 'note', content: '不可见作用域的记忆', tags: [], createdAt: 1, updatedAt: 1, importance: 0.8 } as never;
+    const otherKind = { id: 'ws-kind', scope: 'project:t', kind: 'fact', content: '不可见类型的记忆', tags: [], createdAt: 1, updatedAt: 1, importance: 0.8 } as never;
+    const injector = new MemoryInjector(search, { ...defaultInjectConfig, tokenBudget: 5000, topK: 10 }, defaultInjectConfig, new InjectionState(), () => [allowed, otherScope, otherKind]);
+    const input = {
+        messages: [msg('user', '当前任务是什么')],
+        scopes: ['project:t'],
+        kinds: { 'project:t': ['note'] },
+    };
+    const text = await injector.maybeInject(input, input);
+    assert.ok(text !== undefined);
+    assert.ok(text!.includes('允许的工作集记忆'));
+    assert.equal(text!.includes('不可见作用域的记忆'), false, '不在可见作用域的记忆不能进上下文');
+    assert.equal(text!.includes('不可见类型的记忆'), false, '不在可见类型的记忆不能进上下文');
+});

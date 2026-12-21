@@ -1,28 +1,7 @@
 #!/usr/bin/env node
 /**
- * DSH 记忆嵌入性能基准（任务书 §6）。
- *
- * 三件事一次跑完：
- *   1. 写入吞吐：批大小 1/4/8/16 的文档嵌入 → records/s、请求数、失败数；
- *   2. 缓存收益：同一批文档冷/热两遍 → 命中率、节省请求数、耗时对比；
- *   3. 查询延迟：单条查询嵌入 + 全量余弦扫描 → P50/P95/P99（冷 = 无查询缓存，热 = 命中）；
- *   4. 回填吞吐：模拟待嵌入队列，按批大小比较 records/s；
- *   5. ANN vs 全量：2000 → 20000 条合成向量，建索引耗时、查询 P50/P95、recall@10。
- *
- * 两种数据源：
- *   - `live`：连真实 llama-server（http://127.0.0.1:8078/v1/embeddings）。**串行小批量**、
- *     每个请求都有超时；探测失败自动跳过（退出码仍是 0，CI 不会被压测搞红）。
- *   - `synthetic`：确定性合成嵌入（无需任何后端），全流程可复现。
- *   - `auto`（默认）：健康探测通过就用 live，否则 synthetic。
- *
- * 用法（Node ≥ 23.6 直接跑；更老的 node 加 --experimental-strip-types）：
- *   node tools/bench/run.mjs
- *   node tools/bench/run.mjs --mode live --records 32 --queries 12
- *   node tools/bench/run.mjs --records 5000 --ann-sizes 2000,10000,20000 --skip-live
- *   node tools/bench/run.mjs --help
- *
- * 结果写 `tools/bench/out/bench-<timestamp>.{json,md}`（out/ 已 gitignore），
- * 同时把 Markdown 表打到 stdout。
+ * DSH 记忆嵌入性能基准：写入吞吐、缓存收益、查询延迟、回填吞吐与 ANN 对比。
+ * live/synthetic/auto 三种数据源，后端不可用自动跳过；退出码恒 0。
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -48,10 +27,6 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const { EmbedClient } = await import('../../source/memory-local/src/embed.ts')
 const { EmbedCache, CachedEmbedder } = await import('../../source/memory-local/src/embed-cache.ts')
 const { createAnnIndex, BruteAnnIndex } = await import('../../source/memory-local/src/ann/index.ts')
-
-// ---------------------------------------------------------------------------
-// 参数
-// ---------------------------------------------------------------------------
 
 const HELP = `用法: node tools/bench/run.mjs [选项]
 
@@ -118,10 +93,6 @@ const endpoint = String(args.endpoint ?? process.env.DSH_BENCH_EMBED_ENDPOINT ??
 const requestedMode = String(args.mode ?? 'auto')
 const notes = []
 
-// ---------------------------------------------------------------------------
-// 数据源
-// ---------------------------------------------------------------------------
-
 function makeSyntheticEmbedder(dims) {
   let requests = 0
   return {
@@ -173,10 +144,6 @@ async function resolveMode() {
   notes.push(`真实后端不可用（${healthUrlOf(endpoint)}），回退 synthetic 合成嵌入`)
   return 'synthetic'
 }
-
-// ---------------------------------------------------------------------------
-// 各阶段
-// ---------------------------------------------------------------------------
 
 const identityOf = (embedder) => ({
   model: embedder.kind === 'live' ? `${args.model ?? 'bge-m3'}` : 'synthetic-embed',
@@ -402,10 +369,6 @@ async function benchAnn(annDims, sizes, queryCount) {
   return results
 }
 
-// ---------------------------------------------------------------------------
-// 主流程
-// ---------------------------------------------------------------------------
-
 function buildMarkdown(payload) {
   const { meta, write, cache, query, backfill, ann } = payload
   const parts = []
@@ -542,7 +505,6 @@ async function main() {
     notes,
   }
 
-  // 1) 写入吞吐 -------------------------------------------------------------
   if (args['skip-embed']) {
     notes.push('嵌入阶段按 --skip-embed 跳过')
   } else if (mode === 'live' && !(await probeLive(endpoint, 2500))) {
@@ -552,18 +514,15 @@ async function main() {
       console.log('› 写入吞吐（冷）')
       const write = await benchWrite(embedder, corpus, recordCount, batchSizes)
       payload.write = write.results
-      // 2) 缓存 -------------------------------------------------------------
       console.log('› 文档向量缓存')
       payload.cache = await benchCache(embedder, corpus, recordCount)
       console.log(`  命中率 ${round(payload.cache.stats.hitRate * 100, 1)}% · 提速 ${payload.cache.speedup}x`)
-      // 3) 查询 -------------------------------------------------------------
       console.log('› 查询延迟')
       payload.query = await benchQuery(embedder, corpus.queries.slice(0, queryCount), write.vectors)
       console.log(
         `  冷 P50 ${formatMs(payload.query.cold.p50)} / P95 ${formatMs(payload.query.cold.p95)} · ` +
           `热 P50 ${formatMs(payload.query.warm.p50)}`,
       )
-      // 4) 回填 -------------------------------------------------------------
       console.log('› 回填吞吐')
       const backlog = makeCorpus(backfillCount, { dims, seed: seed + 1, queryCount: 1 })
       payload.backfill = await benchBackfill(embedder, backlog.records.map((record) => record.content), backfillBatchSizes)
@@ -573,7 +532,6 @@ async function main() {
     }
   }
 
-  // 5) ANN ------------------------------------------------------------------
   if (!args['skip-ann']) {
     try {
       console.log('› ANN vs 全量')

@@ -1,7 +1,5 @@
                                
                      
-                     
-                  
                       
                               
                    
@@ -9,8 +7,6 @@
  
 export const defaultRerankConfig               = {
     enabled: true,
-    provider: '',
-    model: '',
     timeoutMs: 1500,
     dailyBudgetTokens: 200000,
     weight: 0.6,

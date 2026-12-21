@@ -12,9 +12,6 @@ const INPUT_DIRS = [
   'source/memory-panel/locale',
 ]
 const INPUT_FILES = [
-  'README.md',
-  'CHANGELOG.md',
-  'IMPROVEMENTS.md',
   'icon.png',
   'package.json',
   'tools/build-single-package.mjs',

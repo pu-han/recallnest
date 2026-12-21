@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { MemoryRecord } from '../src/store.ts';
-import { CONTRADICTION_HIGH, CONTRADICTION_MEDIUM, assessContradiction, assessRecordContradiction, compareClaims, contradictionLevel, extractClaims, identifierDifferenceRate, lexicalSimilarity, numericDifferenceRate, textTokens, } from '../src/cognitive/contradiction.ts';
+import { CONTRADICTION_HIGH, CONTRADICTION_MEDIUM, alignedDetailConflict, assessContradiction, assessRecordContradiction, compareClaims, contradictionLevel, extractClaims, hasAlignedCriticalDetailConflict, identifierDifferenceRate, lexicalSimilarity, numericDifferenceRate, textTokens, } from '../src/cognitive/contradiction.ts';
 function approx(actual: number, expected: number, message?: string): void {
     assert.ok(Math.abs(actual - expected) < 1e-9, message ?? `${actual} ≈ ${expected}`);
 }
@@ -125,6 +125,24 @@ test('assessContradiction：不传 similarity 时用词面 Jaccard 兜底', () =
     approx(result.similarity, lexicalSimilarity(left, right));
     approx(result.similarity, 2 / 3);
     assert.ok(result.confidence > 0);
+});
+test('alignedDetailConflict：同一句式里的细节被替换才判冲突', () => {
+    const changed = alignedDetailConflict('内存上限是 10.4GB', '内存上限是 20GB');
+    assert.equal(changed.conflicted, true);
+    assert.equal(changed.numeric, true);
+    assert.equal(changed.path, false);
+    assert.equal(changed.identifier, false);
+    const differentFacts = alignedDetailConflict('内存上限是 10.4GB', '磁盘空间是 20GB');
+    assert.equal(differentFacts.conflicted, false);
+    assert.equal(alignedDetailConflict('内存上限是 10.4GB', '内存上限是 10400MB').conflicted, false);
+    const port = alignedDetailConflict('服务端口是 8080', '服务端口是 8078');
+    assert.equal(port.conflicted, true);
+    const complement = alignedDetailConflict(
+        '部署在 /data/app，端口 8080，版本 0.3.0-rc.4',
+        '配置在 /data/app，端口 8080，权限 600',
+    );
+    assert.equal(complement.conflicted, false);
+    assert.equal(hasAlignedCriticalDetailConflict('使用 pnpm 安装依赖', '使用 npm 安装依赖'), true);
 });
 test('contradictionLevel：阈值边界与越界夹取', () => {
     assert.equal(contradictionLevel(1), 'high');

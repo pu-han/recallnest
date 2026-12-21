@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 /**
- * 存量 PII 加密迁移：扫描记忆库中已存在的明文 PII（邮箱/手机/身份证/银行卡），
- * 给未带 `pii` 标签的记录补标签；落盘时按 pii 标签 AES-256-GCM 加密。
- * 用法：npm run migrate:pii -- --store <记忆库目录> [--dry-run] [--json]
- * 可用 DSH_MEMORY_DIR 指定目录；不传则使用 ~/.dsh-memory。
+ * 存量 PII 加密迁移：给未带 `pii` 标签的明文 PII 记录补标签，落盘时按 pii 标签 AES-256-GCM 加密。
+ * 用法：npm run migrate:pii -- --store <记忆库目录> [--dry-run] [--json]（默认 ~/.dsh-memory）
  */
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -21,7 +19,6 @@ if (args.includes('--help') || args.includes('-h')) {
   console.log('用法：npm run migrate:pii -- --store <记忆库目录> [--dry-run] [--json]')
   process.exit(0)
 }
-// 用一个临时锁/目录？直接打开真实库；LocalMemoryService 负责实例锁与 flush。
 const svc = new LocalMemoryService({
   storeDir,
   scopes: { global: true, project: true, session: true },

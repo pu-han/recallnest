@@ -1,20 +1,7 @@
 #!/usr/bin/env node
 /**
- * 真实记忆库全链路验收（0.100.0）。
- *
- * 目的：`npm test` / `verify:all` 证明代码没坏，但证明不了「用户这台机器上的真实数据
- * 也能走通保存 → 召回 → 注入 → 审计」。本工具：
- *   ① 把真实 storeDir **复制**到临时目录（绝不改线上数据）；
- *   ② 在副本上加载真实作用域与记录，抽样内容做检索；
- *   ③ 渲染注入块、跑一次 MemoryInjector，确认链路能产出上下文；
- *   ④ 对副本跑 `doctor`，确认真实数据本身健康；
- *   ⑤ 输出 PASS/WARN/FAIL 与耗时，最后删除副本。
- *
- * 用法：
- *   npm run e2e:real                 # 默认 ~/.dsh-memory
- *   npm run e2e:real -- --store /path
- *
- * 退出码：硬失败（复制/检索/doctor FAIL）为 1；其余 0。
+ * 真实记忆库全链路验收：复制真实库到临时目录，验证检索、注入渲染与 doctor，绝不改线上数据。
+ * 用法：npm run e2e:real [-- --store /path]
  */
 import { cpSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -39,7 +26,6 @@ const started = Date.now()
 const copy = mkdtempSync(join(tmpdir(), 'dsh-e2e-real-'))
 let svc
 try {
-  // ① 复制真实库（只读验收，不动线上数据）
   try {
     cpSync(storeDir, copy, { recursive: true })
     ok('复制真实库', `${storeDir} → 临时副本`)
@@ -48,7 +34,6 @@ try {
     throw error
   }
 
-  // ② 加载副本
   svc = new LocalMemoryService({
     storeDir: copy,
     scopes: { global: true, project: true, session: true, custom: true },
@@ -61,7 +46,6 @@ try {
   if (records === 0) {
     add('warn', '记录为空', '真实库没有记录，跳过检索抽样')
   } else {
-    // ③ 抽样真实内容做检索
     const allScopes = stats.map((entry) => entry.scope)
     const listed = await svc.list({ scopes: allScopes, limit: 200 })
     const sample = listed.filter((record) => typeof record.content === 'string' && record.content.trim().length >= 8).slice(0, 5)
@@ -80,7 +64,7 @@ try {
         if (renderLines === 0 && hits.length > 0) {
           const block = renderRecallBlock(hits, defaultInjectConfig, { impression: false })
           renderLines = block === null ? 0 : block.text.split('\n').length
-          // ④ 跑一次真实 MemoryInjector（与 apply 层同一构造函数）
+          // 与 apply 层同一构造函数，确认注入链路能产出上下文。
           const injector = new MemoryInjector((text) => svc.search({ text, topK: 5, scopes: allScopes }), defaultInjectConfig)
           const detailed = await injector.maybeInjectDetailed(
             { messages: [{ role: 'user', content: [{ type: 'text', text: query }] }] },
@@ -97,7 +81,6 @@ try {
     else ok('注入渲染', `${renderLines} 行注入块 / 注入器接受 ${injectedIds} 条`)
   }
 
-  // ⑤ 对副本跑 doctor（真实数据健康）
   try {
     execFileSync(process.execPath, ['--experimental-strip-types', join(import.meta.dirname, 'doctor.mjs'), '--store', copy], {
       encoding: 'utf8',

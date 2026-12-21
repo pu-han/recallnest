@@ -1,35 +1,8 @@
 #!/usr/bin/env node
 /**
- * RecallNest 检索基准（纯 Node 内置模块，零第三方依赖）。
- *
- * 做什么：
- *   1. 在 os.tmpdir() 下建临时库目录，直接生成合成 JSONL（global 作用域，
- *      字段与 MemoryStore 现有格式一致），不走 save()，避免把写入/去重开销算进读取；
- *   2. 用 pathToFileURL 动态 import 源码 source/memory-local/src/index.ts；
- *   3. 构造 LocalMemoryService（关掉向量通道，只测词法 + 图/扩展等默认检索管线）；
- *   4. 跑 queries 次 search，第一次记为冷查询，其余记为热查询，输出 P50/P95。
- *
- * 指标口径：
- *   loadMs       构造服务 + 载入 global.jsonl 的同步耗时（不含模块 import）；
- *   firstQueryMs 第 1 次 search 的耗时（冷启动，含懒加载索引）；
- *   hotQueryP50/95 第 2..queries 次 search 的百分位（最近秩法，保留一位小数；
- *                 queries=1 时没有热查询，按 0.0 输出）；
- *   hits         所有查询返回的命中条数之和；
- *   records      实际载入的记录数（应等于 --n）。
- *
- * 用法（必须带 --experimental-strip-types，否则源码里的 .ts 无法直接 import）：
- *   node --experimental-strip-types tools/bench-retrieval.mjs
- *   node --experimental-strip-types tools/bench-retrieval.mjs --n 2000 --k 5 --queries 5
- *   node --experimental-strip-types tools/bench-retrieval.mjs --n 10000 --queries 20 --json
- *
- * 参数：
- *   --n <count>      合成记录数，默认 10000
- *   --k <topK>       每次检索取前 k 条，默认 5
- *   --queries <n>    查询次数，默认 20
- *   --json           输出单行 JSON
- *
- * 退出码：0 成功；1 缺 --experimental-strip-types / Node 版本过低 / 运行失败；
- *         2 参数错误。临时目录在 finally 中递归删除，不向仓库写任何缓存。
+ * RecallNest 检索基准：在临时库生成合成语料，测 loadMs / firstQueryMs / hotQueryP50/P95。
+ * 用法：node --experimental-strip-types tools/bench-retrieval.mjs [--n 10000] [--k 5] [--queries 20] [--json]
+ * 退出码：0 成功；1 运行环境/运行失败；2 参数错误。
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -39,10 +12,6 @@ import { performance } from 'node:perf_hooks'
 
 const STRIP_TYPES_FLAG = '--experimental-strip-types'
 const USAGE = `用法：node ${STRIP_TYPES_FLAG} tools/bench-retrieval.mjs [--n 10000] [--k 5] [--queries 20] [--json]`
-
-// ---------------------------------------------------------------------------
-// 0. 运行环境检查
-// ---------------------------------------------------------------------------
 
 if (!process.execArgv.includes(STRIP_TYPES_FLAG)) {
   console.error(`缺少 ${STRIP_TYPES_FLAG}：本脚本要直接 import 源码里的 .ts 文件。`)
@@ -55,10 +24,6 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 22) {
   console.error(`需要 Node >= 22，当前为 ${process.versions.node}`)
   process.exit(1)
 }
-
-// ---------------------------------------------------------------------------
-// 1. CLI 参数
-// ---------------------------------------------------------------------------
 
 function fail(message) {
   console.error(message)
@@ -103,10 +68,6 @@ function parseArgs(argv) {
 }
 
 const { n, k, queries, json } = parseArgs(process.argv.slice(2))
-
-// ---------------------------------------------------------------------------
-// 2. 合成语料（可复现）
-// ---------------------------------------------------------------------------
 
 /** mulberry32：小而快的可复现 PRNG。 */
 function mulberry32(seed) {
@@ -228,10 +189,6 @@ function makeQueries(count) {
   return out
 }
 
-// ---------------------------------------------------------------------------
-// 3. 动态 import 源码
-// ---------------------------------------------------------------------------
-
 const sourcePath = fileURLToPath(new URL('../source/memory-local/src/index.ts', import.meta.url))
 if (!existsSync(sourcePath)) {
   console.error(`找不到源码入口：${sourcePath}`)
@@ -239,10 +196,6 @@ if (!existsSync(sourcePath)) {
 }
 const sourceUrl = pathToFileURL(sourcePath).href
 const { LocalMemoryService } = await import(sourceUrl)
-
-// ---------------------------------------------------------------------------
-// 4. 建临时库 → 加载 → 查询 → 清理
-// ---------------------------------------------------------------------------
 
 /** 最近秩百分位（P50/P95）；空数组返回 0。 */
 function percentile(values, p) {

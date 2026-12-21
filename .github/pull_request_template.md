@@ -13,7 +13,6 @@ Closes #
 - [ ] Bug 修复
 - [ ] 新功能
 - [ ] 重构 / 性能
-- [ ] 文档
 - [ ] 测试 / 构建
 
 ## 验证
@@ -22,7 +21,8 @@ Closes #
 
 ```bash
 npm test
-npm run check:docs
+npm run typecheck
+npm run check:artifact
 npm run verify:all
 ```
 
@@ -32,4 +32,3 @@ npm run verify:all
 - [ ] 新增/修改的行为有对应测试
 - [ ] 没有提交凭据、token、真实记忆数据或临时文件
 - [ ] 没有引入新的运行时依赖或外部网络请求（若引入，已在「为什么」里说明）
-- [ ] 文档（README / docs / CHANGELOG）已同步更新

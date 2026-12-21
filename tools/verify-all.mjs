@@ -1,19 +1,8 @@
 #!/usr/bin/env node
 /**
- * 全功能验收：一条命令回答「现在到底有没有问题」。
- *
- * 它跑四层，任何一层失败都会让退出码非 0（可直接进 CI / pre-push hook）：
- *   1. 单元 / 集成测试（全量）
- *   2. 单包构建（source → packages/recallnest，签名/客户端 id/布局检查）
- *   3. 面板 API 冒烟（用构建产物起一个临时记忆库，真打 16 个关键接口）
- *   4. 向量后端实测（若本机有在跑的 llama-server：探活 + 真算一次 1024 维向量）
- *
- * 设计约束：
- *  - 不碰用户真实记忆库：第 3 步用 mkdtemp 的临时 storeDir；
- *  - 不下载任何东西：第 4 步只探本机已有服务，连不上就 SKIP；
- *  - 输出人话表格，失败项直接给出定位线索。
- *
- * 用法：`npm run verify:all`（或 `node tools/verify-all.mjs`）
+ * 全功能验收：全量测试 → 单包构建 → 安装验证 → 面板 API 冒烟 → 向量后端实测。
+ * 用临时目录，不碰真实记忆库、不下载东西；任一失败退出码非 0。
+ * 用法：npm run verify:all
  */
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -35,7 +24,6 @@ function run(args, options = {}) {
   return spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', timeout: options.timeoutMs ?? 600_000, ...options })
 }
 
-// ───────────────────────── 1. 全量测试 ─────────────────────────
 function collectTests() {
   const files = []
   const sourceDir = join(ROOT, 'source')
@@ -77,7 +65,6 @@ function stepTests() {
   return ok
 }
 
-// ───────────────────────── 2. 构建单包 ─────────────────────────
 function stepBuild() {
   rmSync(OUT, { recursive: true, force: true })
   const result = run(['tools/build-single-package.mjs', '--scope', pkg.name.split('/')[0], '--version', pkg.version, '--out', OUT, '--no-place'], { timeoutMs: 600_000 })
@@ -88,10 +75,8 @@ function stepBuild() {
   return ok
 }
 
-// ───────────────── 2.5 打包产物安装验证 ─────────────────
 /**
- * 只看仓库源码会漏掉「装进去以后才暴露」的问题：图标超宿主上限、files 白名单
- * 少文件、exports 指向没打包的文件。1.7.0–1.7.5 的 6 个补丁全是这一类。
+ * 只看源码会漏掉安装后才暴露的问题：图标超限、files 白名单缺文件、exports 指向未打包文件。
  */
 function stepInstall() {
   const result = run(['tools/verify-packed-install.mjs', '--package', OUT], { timeoutMs: 300_000 })
@@ -104,7 +89,6 @@ function stepInstall() {
   return ok
 }
 
-// ───────────────────── 3. 面板 API 冒烟 ─────────────────────
 async function stepPanelSmoke() {
   const lib = join(OUT, 'lib')
   let handleRequest
@@ -166,7 +150,6 @@ async function stepPanelSmoke() {
   return ok
 }
 
-// ───────────────────── 4. 向量后端实测（可选）─────────────────────
 async function stepVector() {
   const endpoint = process.env.DSH_MEMORY_VERIFY_ENDPOINT ?? 'http://127.0.0.1:8078/v1/embeddings'
   const healthUrl = new URL('../health', endpoint).toString()
@@ -197,13 +180,11 @@ async function stepVector() {
   }
 }
 
-// ───────────────────────── 汇总 ─────────────────────────
 async function main() {
-  // 验收脚本本身绝不触发自举（装包/下模型）：冒烟用的临时服务实例也会跑构造函数，
-  // 不关掉就会去 /tmp 下 438MB 模型。需要验收真实自举请单独跑，不走本脚本。
+  // 验收脚本不触发自举（装包/下模型）：临时服务实例也会跑构造函数，不关掉会去下载模型。
   if ((process.env.DSH_MEMORY_AUTO_BOOTSTRAP ?? '').trim() === '') process.env.DSH_MEMORY_AUTO_BOOTSTRAP = 'off'
   console.log(`\nDSH 记忆系统 · 全功能验收（v${pkg.version}）\n`)
-  // 四段分别归因：测试失败不能把面板冒烟误标成「构建失败」（0.103.0 修）。
+  // 各段分别归因：测试失败不应把面板冒烟误标成构建失败。
   const testOk = stepTests()
   const buildOk = stepBuild()
   let ok = testOk && buildOk

@@ -1,59 +1,17 @@
 /**
  * 合成记忆集（离线检索评测用，零依赖、纯数据 + 确定性构造）。
- *
- * 为什么自己造数据集而不是只跑公开集：
- *   - 公开集（LoCoMo 等）测的是"对话历史问答"，和"个人记忆库检索"不完全同构；
- *   - 我们需要能单独观察 **同义改写 / 跨语言 / 时序 / 冲突+噪声** 四类查询，
- *     每一类都要有明确的人工标注（哪几条记录算答对），公开集没有这种切分；
- *   - 固定 seed + 纯数据 → 同一版本任何机器上跑出的数字一致，适合进 CI 当回归线。
- *
- * 语料结构（每个主题 12 组，共 12×7 + 10 = 94 条记录、12×4 = 48 条查询）：
- *
- *   A 组（3 条，同一条知识的三种写法）：
- *     a-zh   中文陈述
- *     a-en   英文陈述（跨语言查询的目标）
- *     a-alt  中文同义改写（dedupe 的合并对象）
- *   B 组（2 条，同一配置的旧值 / 新值）：
- *     b-old  旧结论（陷阱：措辞和新值几乎一样、历史取用次数多）
- *     b-new  新结论（时序/冲突查询的目标）
- *   n1/n2（2 条，主题内噪声：相关但不回答问题）
- *   + 10 条跨主题噪声（同时提到多个主题的关键词）
- *
- * 查询四类（每主题各 1 条）：
- *   paraphrase 同义改写（中文，复述 A 组知识）
- *   cross      跨语言（英文问同一知识）
- *   temporal   时序（中文，问 B 组配置"现在是"多少）
- *   conflict   冲突+噪声（中文，"到底是旧值还是新值"——旧值是高相似陷阱）
- *
- * 标注是 **group 级**（`<topic>.a` / `<topic>.b`）：A 组三条记录是同一条知识的
-
- * 三种写法，命中任意一条就算答对；这样 semanticDedupe 把重复条目合并掉时不会
- * 被错误地扣 recall（生产上"合并重复"本来就是想要的行为）。旧值 `b-old` 属于
- * 另一个 group（`<topic>.b.old`），不会被标注为相关——排到它上面自然会掉分。
+ * 标注为 group 级（`<topic>.a` / `<topic>.b`）：A 组三条记录是同一条知识的中/英/同义写法，
+ * 命中任意一条即算召回；旧值 `b-old` 单独一个 group，排到它上面会正常掉分。
  */
 
-/** tools/bench/lib.mjs 里的确定性随机数（零依赖，复用而不是抄一份）。 */
 import { mulberry32 } from '../bench/lib.mjs'
 
-/** 一天毫秒数。 */
 export const DAY_MS = 86_400_000
 
-/**
- * 评测基准时间：固定值，保证跨机器/跨时间可复现。
- * 记录时间戳都相对它计算（"n 天前"）。
- */
+/** 评测基准时间：固定值，保证跨机器/跨时间可复现；记录时间戳都相对它计算。 */
 export const SYNTHETIC_NOW = Date.UTC(2026, 10, 1) // 2026-11-01T00:00:00Z
 
-/**
- * 12 个主题。字段说明：
- *   key      主题 id（用于记录 id 前缀）
- *   tags     记忆标签（词法通道把标签也算可检索文本，和线上一致）
- *   a.zh/en/alt        A 组三条正文
- *   b.old/new          B 组旧值/新值正文
- *   b.oldAgeDays/newAgeDays  B 组相对基准时间的年龄（天）
- *   noise             主题内噪声正文
- *   queries.{paraphrase,cross,temporal,conflict}  四类查询文本
- */
+/** 12 个主题：key 用于记录 id 前缀，a/b 为两组记录正文，queries 为四类查询。 */
 const TOPICS = [
   {
     key: 'deploy',
@@ -324,7 +282,7 @@ const TOPICS = [
   },
 ]
 
-/** 跨主题噪声：同时提到两个以上主题的关键词，专门用来考验 floor / dedupe。 */
+/** 跨主题噪声：同时提到两个以上主题的关键词，用来考验 floor / dedupe。 */
 const GLOBAL_NOISE = [
   '发版前要把查询缓存清掉，再跑一遍回归测试。',
   '数据库迁移脚本要同步更新记忆库的字段映射。',
@@ -361,12 +319,7 @@ function jitter(rng, value, amplitude) {
   return value + (rng() * 2 - 1) * amplitude
 }
 
-/**
- * 构造合成记忆集。
- *
- * @param {number} seed 随机种子，同 seed → 同语料
- * @returns {{records: Array<object>, queries: Array<object>, meta: object}}
- */
+/** 构造合成记忆集；同 seed → 同语料。 */
 export function buildSyntheticCorpus(seed = 42) {
   const rng = mulberry32(seed)
   const records = []
@@ -399,7 +352,7 @@ export function buildSyntheticCorpus(seed = 42) {
     const tagsA = [...topic.tags]
     const id = (slot) => `mem-${topic.key}-${slot}`
 
-    // --- A 组：同一条知识的三种写法，group = <topic>.a ---
+    // A 组：同一条知识的三种写法，group = <topic>.a
     const aGroup = `${topic.key}.a`
     record({
       id: id('a-zh'), group: aGroup, topic: topic.key, content: topic.a.zh, tags: tagsA,
@@ -417,7 +370,7 @@ export function buildSyntheticCorpus(seed = 42) {
       createdAt: day(aAge + 10), updatedAt: day(aUpdatedAge + 6), lastAccessedAt: day(aUpdatedAge + 10), lastUsedAt: day(aUpdatedAge + 10),
     })
 
-    // --- B 组：旧值（陷阱）/ 新值，group = <topic>.b（旧值单独 group）---
+    // B 组：旧值（陷阱）/ 新值，group = <topic>.b（旧值单独 group）
     record({
       id: id('b-old'), group: `${topic.key}.b.old`, topic: topic.key, content: topic.b.old, tags: [
         ...topic.tags,
@@ -432,7 +385,7 @@ export function buildSyntheticCorpus(seed = 42) {
       createdAt: day(topic.b.newAgeDays), updatedAt: day(topic.b.newAgeDays), lastAccessedAt: day(topic.b.newAgeDays), lastUsedAt: day(topic.b.newAgeDays),
     })
 
-    // --- 主题内噪声：相关但不回答问题的说明性记录 ---
+    // 主题内噪声：相关但不回答问题的说明性记录
     topic.noise.forEach((text, i) => {
       record({
         id: id(`n${i + 1}`), group: `${topic.key}.noise.${i + 1}`, topic: topic.key, content: text, tags: [...topic.tags, 'note'],
@@ -441,7 +394,6 @@ export function buildSyntheticCorpus(seed = 42) {
       })
     })
 
-    // --- 四类查询 ---
     const q = topic.queries
     queries.push(
       { id: `q-${topic.key}-paraphrase`, topic: topic.key, type: 'paraphrase', text: q.paraphrase, labels: [aGroup] },
@@ -451,7 +403,6 @@ export function buildSyntheticCorpus(seed = 42) {
     )
   })
 
-  // --- 跨主题噪声 ---
   GLOBAL_NOISE.forEach((text, i) => {
     record({
       id: `mem-global-noise-${String(i + 1).padStart(2, '0')}`, group: `global.noise.${i + 1}`, topic: 'global', content: text, tags: ['noise'],
@@ -461,8 +412,7 @@ export function buildSyntheticCorpus(seed = 42) {
     })
   })
 
-  // 记录顺序打散（不影响结果：排序同分时按 id 升序，与插入顺序无关；
-  // 打散只是为了让"顺序无关"这件事在测试里被真的覆盖到）。
+  // 打散记录顺序（排序同分时按 id 升序，与插入顺序无关；打散是为了让顺序无关性被真正覆盖）。
   for (let i = records.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1))
     ;[records[i], records[j]] = [records[j], records[i]]

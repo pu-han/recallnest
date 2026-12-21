@@ -1,24 +1,7 @@
 #!/usr/bin/env node
 /**
- * 图增强多跳召回评测（0.68.0）—— 离线、确定性、零依赖。
- *
- * 目的：量化「实体桥接」这类查询上，图增强通道到底有没有用、有没有引入噪声。
- *
- * 语料构造（每主题两条 + 噪声，共 TOPICS×2 + 5 条记录）：
- *   A: `服务 kwN 由 pm2 管理，代码在 /srv/appN`      ← 查询词 kwN 只出现在这里
- *   B: `/srv/appN 的 nginx 配置位于 …`                ← 不含 kwN，只与 A 共享实体 /srv/appN
- *   N: 若干与主题无关的噪声记录
- *
- * 查询：每主题一条 `kwN 怎么部署`。
- *   - 词法/向量通道只能命中 A（B 里没有查询词）；
- *   - 只有图增强（PPR 多跳）能把 B 联想出来，B 即「桥接命中」。
- *
- * 指标：
- *   bridgeRecall  桥接记录 B 出现在 topK 的比例（越高越好）
- *   extraHits     每个查询平均多带出来的无关记录数（越低越好）
- *
- * 用法：npm run eval:graph
- * 输出 Markdown 表格；退出码恒 0（纯本地，不联网）。
+ * 图增强多跳召回评测：合成语料对比图增强开/关的桥接召回率与无关记录数。
+ * 离线、确定性；退出码恒 0。
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -49,9 +32,10 @@ async function run(enableGraph) {
   const svc = new LocalMemoryService({
     storeDir: dir,
     scopes: { global: true, project: true },
+    cognitive: { arbiter: { enabled: false } },
     retrieval: {
-      // 隔离图通道：两臂都关掉词法 PRF（0.80 起默认开启，否则它也会通过共享路径把 B
-      // 捞回来，让「图增强关」这一臂失真）。本评测只回答图增强本身有没有用。
+      // 隔离图通道：两臂都关掉词法 PRF，否则它也会通过共享路径把 B 捞回来，
+      // 让「图增强关」这一臂失真。本评测只回答图增强本身有没有用。
       lexicalPrf: { enabled: false },
       graphExpansion: { enabled: enableGraph, minRecords: 4, seedCount: 6, limit: 6, minRelative: 0.02 },
     },

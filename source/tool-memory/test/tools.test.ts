@@ -104,6 +104,21 @@ test('memory_get 找不到的 id 进 missing', async () => {
     assert.equal(result.records.length, 0);
     assert.deepEqual(result.missing, ['deadbeef']);
 });
+test('memory_get：失效时间字段可见，quality 透传给 provider', async () => {
+    let seen: { trackUse?: boolean; quality?: number } | undefined;
+    const svc = {
+        ...service,
+        getByIds: (_ids: string[], opts?: { trackUse?: boolean; quality?: number }) => {
+            seen = opts;
+            return [{ ...record, validFrom: 1000, validUntil: 2000 }];
+        },
+    };
+    const tool = memoryGetTool({ getService: () => svc });
+    const result = await tool.execute({ ids: [record.id], fields: ['validFrom', 'validUntil'], quality: 4 });
+    assert.deepEqual(result.records[0], { id: record.id, validFrom: 1000, validUntil: 2000 });
+    assert.equal(seen?.trackUse, true);
+    assert.equal(seen?.quality, 4);
+});
 test('0.94.0：图增强补召回在工具输出里标记「联想」', () => {
     const value: SearchResult = {
         records: [

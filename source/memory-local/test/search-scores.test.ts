@@ -17,7 +17,7 @@ function makeService(dir: string, opts: {
             temporalWeighting: false,
             bm25: { enabled: false },
             fusion: { enabled: false },
-            ...(opts.llm ? { llm: { enabled: true, provider: 'fake', model: 'fake' } } : {}),
+            ...(opts.llm ? { llm: { enabled: true } } : {}),
         },
     });
     svc.setProjectScope(SCOPE);

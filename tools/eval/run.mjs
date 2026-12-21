@@ -1,20 +1,7 @@
 #!/usr/bin/env node
 /**
- * DSH 记忆检索离线评测器 —— 合成记忆集 + 16 组开关矩阵 + 可选 LoCoMo 子集。
- *
- * 这不是性能基准（那是 tools/bench/），它回答的问题是：
- *   「strengthRanking / MMR / 同义合并 / 地板分 这几个开关，到底让检索变好还是变坏？」
- *
- * 用法：
- *   node tools/eval/run.mjs                     # 自动探测 bge-m3；跑合成集 + LoCoMo 子集
- *   node tools/eval/run.mjs --mode synthetic    # 无嵌入服务时只跑合成向量（冒烟）
- *   node tools/eval/run.mjs --no-public         # 只跑合成集，不联网
- *   node tools/eval/run.mjs --seed 7 --k 10     # 换种子 / 换评测深度
- *
- * 输出：tools/eval/out/eval-<时间>.json / .md（out/ 已 gitignore），stdout 同步打印 Markdown。
- * 硬约束：退出码恒 0 —— 嵌入服务不可用、公开集下载失败都只降级/跳过并写进报告。
- *
- * Node ≥ 23.6 直接跑（会 import 项目 .ts 源码）；更老的版本加 --experimental-strip-types。
+ * DSH 记忆检索离线评测器：合成记忆集 + 16 组开关矩阵 + 可选 LoCoMo 子集。
+ * 退出码恒 0：嵌入不可用或公开集失败只降级/跳过并写进报告。
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -169,8 +156,7 @@ async function main(argv) {
   const log = args.quiet ? () => {} : (message) => process.stderr.write(`${message}\n`)
   const notes = []
 
-  // 词法通道：classic（0.35 已提交路径）与 fusion（工作树 0.40-P0 的 BM25+RRF）。
-  // fusion 模块不存在/导入失败时自动只跑 classic，并写进「局限」。
+  // 词法通道：classic 与 fusion；fusion 模块不存在/导入失败时自动只跑 classic，并写进「局限」。
   const fusionInfo = fusionStatus()
   const lexicalModes = args.lexical === 'classic'
     ? ['classic']
@@ -189,7 +175,6 @@ async function main(argv) {
   log(`[eval] 仓库 ${repoRoot}`)
   log(`[eval] 模式 ${args.mode}，seed ${args.seed}，k ${args.k}，词法通道 ${lexicalModes.join('+')}`)
 
-  // --- 1) 合成集 ---
   const dataset = buildSyntheticCorpus(args.seed)
   dataset.now = SYNTHETIC_NOW
   const datasetFingerprint = contentHash([...dataset.records.map((record) => record.content), ...dataset.queries.map((query) => query.text)])
@@ -202,7 +187,6 @@ async function main(argv) {
     notes.push(syntheticRun.embeddings.note)
   }
 
-  // --- 2) 公开集（可选）---
   let publicDataset = { status: 'skipped', reason: '按 --no-public 跳过' }
   if (args.public) {
     log('[eval] 载入 LoCoMo 公开子集…')
@@ -231,7 +215,6 @@ async function main(argv) {
     }
   }
 
-  // --- 3) 汇总 ---
   notes.push('评测器复刻的是 memory_search 的纯函数检索路径：词法+向量双通道召回 → 强度排序 → floor/dedupe/MMR 整形；不包含 storage 可见性过滤、LLM 重排、Rocchio 查询扩展、ANN（默认关闭或与召回口径无关）。')
   notes.push('合成集是 group 级标注（同一条知识的中/英/同义三条记录视为同一个答案），dedupe 合并重复条目不扣 recall；旧值记录属于独立 group，排到它上面会正常掉分。')
   notes.push('所有配置共用产品默认门槛（topK=5、recallN=30、vector.minScore=0.5、词法门槛 0.1/0.12、REAL_HIT_FLOOR=0.25），只切换 strengthRanking/MMR/dedupe/floor 四个开关。')

@@ -120,7 +120,7 @@ export class CordisMemoryService extends Service {
     }
     private attachRerank(ctx: Context, config: MemoryLocalConfig): void {
         const llmCfg = config.retrieval?.llm;
-        if (!llmCfg?.enabled || !llmCfg.model)
+        if (!llmCfg?.enabled)
             return;
         const llm = ctx.get('llm') as {
             stream(options: unknown): AsyncIterable<{
@@ -130,11 +130,52 @@ export class CordisMemoryService extends Service {
         } | undefined;
         if (!llm?.stream)
             return;
+        // 当前会话优先，没有发起者时退回宿主默认模型。
+        const currentSelection = (): {
+            provider: string;
+            model: string;
+        } | undefined => {
+            try {
+                const agents = ctx.get('agents') as {
+                    currentInitiator?: () => {
+                        model?: {
+                            current?: () => {
+                                provider?: unknown;
+                                model?: unknown;
+                            } | undefined;
+                        } | undefined;
+                    } | undefined;
+                } | undefined;
+                const current = agents?.currentInitiator?.()?.model?.current?.();
+                if (typeof current?.provider === 'string' && typeof current?.model === 'string')
+                    return { provider: current.provider, model: current.model };
+            }
+            catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
+            try {
+                const selection = (ctx.get('agentDefaultModel') as {
+                    currentSelection?: () => {
+                        provider?: unknown;
+                        model?: unknown;
+                    } | undefined;
+                } | undefined)?.currentSelection?.();
+                if (typeof selection?.provider === 'string' && typeof selection?.model === 'string')
+                    return { provider: selection.provider, model: selection.model };
+            }
+            catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
+            return undefined;
+        };
+        this.impl.setLlmModelLabel(() => {
+            const selection = currentSelection();
+            return selection === undefined ? 'current' : `${selection.provider}/${selection.model}`;
+        });
         this.impl.setLlmInvoke(async ({ system, prompt, signal }) => {
+            const selection = currentSelection();
+            if (selection === undefined)
+                return '';
             const chunks: string[] = [];
             const stream = llm.stream({
-                provider: llmCfg.provider || 'deepseek',
-                model: llmCfg.model,
+                provider: selection.provider,
+                model: selection.model,
                 system,
                 messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
                 maxTokens: 300,

@@ -50,3 +50,20 @@ test('候选记忆：默认不参与检索与列表，批准后可见，拒绝�
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('候选记忆：不计入健康度与自省统计', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-candidate-stats-'));
+    const svc = open(dir);
+    try {
+        await svc.save({ scope: 'global', kind: 'fact', content: '正式记忆：发布窗口是周五' });
+        await svc.save({ scope: 'global', kind: 'fact', content: '候选记忆：发布窗口是周六', candidate: true });
+        assert.equal(svc.candidateRecords().length, 1);
+        assert.equal(svc.healthReport().total, 1, '健康度只统计正式记忆');
+        const insight = svc.insightReport();
+        assert.equal(insight.totals.records, 1, '自省报告只统计正式记忆');
+        assert.equal(insight.signals.find((signal) => signal.key === 'lowUtility')?.count, 1, '低价值未用只统计正式记忆');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

@@ -1,32 +1,7 @@
 /**
- * 把四个源半边打成一个 npm 包:`@scope/recallnest`(单包单入口)。
- *
- *   node tools/build-single-package.mjs --scope @pu-han [--version 0.2.0]
- *        [--out .build/single] [--repo https://github.com/...] [--no-place]
- *        [--host-modules <dir>]     # 做真实加载验证用的宿主包目录(可选)
- *
- * 为什么是「一个包一条 entry」,而不是"一个包含四条 entry":
- *   宿主的 dsh-client-modules 只在「某条活 Loader entry 能解析到包名」时才为该包
- *   提供 client bundle,并且要求一个包名只有一个解析源(reconcilePackage:
- *   "resolves from multiple active Loader sources")。一个包里同时挂 3~4 条 entry
- *   (裸名 + 子路径)今天能跑,但它依赖"子路径行对 client 扫描不可见"这一实现细节;
- *   一旦宿主收紧,同包名立刻变成多个来源 → 客户端图组合失败 → 桌面端起不来。
- *   一条 entry 则在任何解读下都成立(与 dshmarket 同形)。
- *
- * 产出布局(与旧的两个包逐文件对应,只是合并到一处):
- *   lib/index.js          单入口:组合 provider / 工具 / 注入 / 面板
- *   lib/provider/*.js     存储 + 检索 + 向量后端 + 一键安装
- *   lib/tools/*.js        四个模型工具
- *   lib/inject/*.js       agent/pre-step 召回注入
- *   lib/panel.js          面板服务端路由(含同源/登录围栏)
- *   lib/client.js         面板客户端 bundle(注册 id == 包名,由 preflight 检查)
- *   locale/*.json         插件列表的显示名 / 描述(宿主 readPluginMeta 读 meta.title)
- *   icon.svg              插件列表图标(包内 SVG,宿主按 30/36px 渲染)
- *   cordis.patch.yml      一行纯 insert(可热挂载)
- *
- * 构建方式沿用旧脚本:node 内置的类型剥离(无工具链),相对 .ts 说明符改写为 .js,
- * 跨半边相对 import 重映射,每个文件 node --check,最后用**普通 node** import 入口
- * 证明产物在真实安装环境能跑(需要宿主包,缺失时跳过并说明)。
+ * 把四个源半边打成一个 npm 包 `@scope/recallnest`（单包单入口）。
+ * 宿主要求一个包名只有一个解析源，所以只写一条裸包名 entry。
+ * 用法：node tools/build-single-package.mjs --scope @pu-han [--version x.y.z] [--out dir] [--repo url] [--no-place] [--host-modules <dir>]
  */
 import { stripTypeScriptTypes } from 'node:module'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -62,7 +37,6 @@ const NAME = `${SCOPE}/${arg('basename', 'recallnest')}`
 
 const emitted = []
 
-/** 源半边 → 包内目录。lib/{provider,tools,inject} 与旧核心包一致,便于对照。 */
 const GROUPS = [
   { src: join(PKGS, 'memory-local', 'src'), dest: 'lib/provider' },
   { src: join(PKGS, 'tool-memory', 'src'), dest: 'lib/tools' },
@@ -71,15 +45,10 @@ const GROUPS = [
 ]
 
 /**
- * 半边之间的相对 import 落位重映射。源码树里每条 import 都按**源码目录**写
- * (`../memory-local/src/x` / `../../memory-local/src/x`),而产物里半边被摊平成
- * `lib/{provider,tools,inject}` 与 `lib/panel.js`,所以同一段源码落在不同半边里
- * 需要不同的目标 —— 因此 `to` 是**按输出目录算的函数**,由 OUT 下所属半边决定:
- *   lib/provider/*  → ./x.js            lib/tools/*  → ../provider/x.js
- *   lib/panel.js    → ../provider/x.js  lib/index.js → ./provider|x.js
- * 规则只认"源码形状",不认"当前文本已被改过",所以顺序无关。
+ * 把源码树里按目录写的相对 import 重映射到摊平后的产物布局（按目标半边决定）。
+ * 规则只匹配源码形状，因此顺序无关。
  */
-/** 产物文件所在的半边(用 posix 分隔判断,跨平台一致)。 */
+/** 判断产物文件属于哪个半边（按 posix 分隔，跨平台一致）。 */
 function halfOf(destFile) {
   const posix = destFile.split('\\').join('/')
   if (posix.endsWith('/lib/panel.js') || posix.endsWith('/lib/index.js')) return 'entry'
@@ -91,19 +60,14 @@ function halfOf(destFile) {
 
 const REWRITES = [
   {
-    // 工具 / 注入 / 面板半边引用 provider(源码树里的 `../../memory-local/src/x`)。
-    // 产物里:lib/tools|inject/ 与 lib/provider 同级 → ../provider/;lib/panel.js 也在
-    // lib/ 下 → ./provider/;provider 自己 → ./。
     from: /(?:\.\.\/){2}memory-local\/src\/(.+)/,
     to: (half, file) => (half === 'provider' ? `./${file}` : half === 'entry' ? `./provider/${file}` : `../provider/${file}`),
   },
   {
-    // `../memory-local/src/x` —— 单入口(lib/index.js)与 provider 半边自己。
-    // 用"从字符串开头匹配"而不是 `^(\.\.\/)` 组:前一条规则已经处理过 `../../`。
+    // 只匹配以 ../ 开头的单层引用；两层 ../ 已由上一条规则处理。
     from: /^\.\.\/memory-local\/src\/(.+)/,
     to: (half, file) => (half === 'provider' || half === 'tools' || half === 'inject' ? `../provider/${file}` : `./provider/${file}`),
   },
-  // 单入口引用的另外半边:工具 / 注入 / 面板
   {
     from: /^\.\.\/(tool-memory|memory-inject)\/src\/(.+)/,
     to: (_half, group, file) => `${group === 'tool-memory' ? './tools' : './inject'}/${file}`,
@@ -111,7 +75,6 @@ const REWRITES = [
   { from: /^\.\.\/memory-panel\/lib\/(.+)/, to: (_half, file) => (file === 'index.js' ? './panel.js' : `./${file}`) },
 ]
 
-/** 按"半边"重写一条 specifier;未匹配任何规则时原样返回。 */
 function rewriteSpecifier(spec, half) {
   for (const rule of REWRITES) {
     const match = rule.from.exec(spec)
@@ -125,19 +88,13 @@ function rewriteSpecifier(spec, half) {
 
 function transpileFile(srcFile, destFile) {
   let code = readFileSync(srcFile, 'utf8')
-  // sourceUrl 必须是**仓库相对 posix 路径**:传绝对路径会把构建者的 checkout
-  // 位置(例如 D:\.deepseek\memory-plugin\… 或 C:\Users\…\dsh-memory\…)写进每个
-  // 产出文件。那既泄露本机路径,又让同一份源码在不同机器上产出不同字节 ——
-  // 于是"提交的产物必须等于源码重建"这条护栏会对所有人假报错(dsh-market
-  // #472/#563/#570 是同一类问题的三个不同表现)。
+  // sourceUrl 必须是仓库相对 posix 路径：绝对路径会泄露本机路径，且让同一源码在不同机器产出不同字节。
   const sourceUrl = relative(ROOT, srcFile).split('\\').join('/')
   const half = halfOf(destFile)
   code = stripTypeScriptTypes(code, { mode: 'strip', sourceUrl })
   code = code.replace(/(from\s*')(\.[^']*?)\.ts(')/g, '$1$2.js$3')
   code = code.replace(/(import\(')(\.[^']*?)\.ts('\))/g, '$1$2.js$3')
-  // 只重写 specifier 本身,不动 import 语句的形状:源码里的 import 可能是多行的
-  // (`import {\n a,\n b,\n} from '../x'`),按整条语句匹配会漏掉它们。
-  // 匹配 `'./` / `'../` 开头的相对 specifier,再交给 rewriteSpecifier。
+  // 只重写相对 specifier，不整条匹配 import（多行 import 会漏）。
   code = code.replace(/(['"])(\.\.?\/[^'"]*)\1/g, (whole, quote, spec) => {
     const target = rewriteSpecifier(spec, half)
     return target === spec ? whole : `${quote}${target}${quote}`
@@ -198,42 +155,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `
 
-// 包的 README 直接用仓库根目录那份:单一来源,免得 npm 页面上讲的还是旧按钮/旧按钮名。
-const README = readFileSync(join(ROOT, 'README.md'), 'utf8')
-const CHANGELOG = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8')
-const IMPROVEMENTS = readFileSync(join(ROOT, 'IMPROVEMENTS.md'), 'utf8')
-
-
-// ------------------------------------------------------------------ build
-
 rmSync(OUT, { recursive: true, force: true })
 for (const group of GROUPS) copyTree(group.src, join(OUT, group.dest))
 
-// 面板:服务端半边 → lib/panel.js。它本来也走 copyTree 的改写(0.5.0 起因与 provider
-// 共用 scope 规范化而有了相对 import),所以这里用 transpileFile —— client.js 是浏览器
-// bundle,必须逐字节原样复制。`stripTypeScriptTypes` 对纯 JS 是恒等的,产物不变。
+// 面板服务端半边含相对 import，需要经 transpileFile 改写。
 const panelDir = join(PKGS, 'memory-panel')
 mkdirSync(join(OUT, 'lib'), { recursive: true })
 transpileFile(join(panelDir, 'lib', 'index.js'), join(OUT, 'lib', 'panel.js'))
-// 0.39.0:客户端源码按职责拆成了多个分片,发布产物仍然是**一个** client.js
-// (宿主一个包只服务一个 client 入口)。装配规则只在 tools/assemble-client.mjs 一处,
-// 这里必须走它,不能直接 cp —— 否则发出去的还是没装配的源码。
+// client.js 由 assemble-client.mjs 装配；不能直接复制源码，否则发出的仍是未装配源码。
 writeClientBundle(join(OUT, 'lib', 'client.js'), join(panelDir, 'lib'))
-// 0.39.0:Three.js 的 3D 渲染器是**异步 chunk**,只在用户切到 3D 时才被 require.async
-// 拉取。2.5MB 的库绝不能进主 bundle,否则树/2D 用户白等一次解析。
-// 源码在 source/memory-panel/vendor/(ESM),要转成 classic script —— 宿主是把 chunk
-// 拼进 <script> 执行的,里面不能有 import/export。
-// 文件名必须是 client.<name>.js:宿主只按这个模式认 chunk。
-// 0.73.0：2D/3D 星图视图已移除，不再打包 2.5MB 的 three.js chunk。
 cpSync(join(panelDir, 'icon.svg'), join(OUT, 'icon.svg'))
 if (existsSync(join(process.cwd(), 'icon.png'))) cpSync(join(process.cwd(), 'icon.png'), join(OUT, 'icon.png'))
-// 显示名 / 描述由宿主的 readPluginMeta 读 `<包>/locale/<lang>.json` 的 meta.title /
-// meta.description,并且**必须通过 exports 能解析到**(Node ESM 解析)。所以 locale
-// 目录要原样进包,exports 也要放行。
+// 宿主通过 exports 读 locale/<lang>.json 的 meta.title/meta.description，因此 locale 目录要原样进包。
 cpSync(join(panelDir, 'locale'), join(OUT, 'locale'), { recursive: true })
 
-// 随包技能（0.35.0）：记忆钩子的脚本 API 文档必须与代码同版本发布。
-// 目录结构 `<pkg>/skills/<name>/SKILL.md` + references/，插件用 resourceBase 指过去。
+// 随包技能与代码同版本发布（插件用 resourceBase 指过去）。
 const skillsDir = join(PKGS, 'memory-plugin', 'skills')
 if (existsSync(skillsDir)) cpSync(skillsDir, join(OUT, 'skills'), { recursive: true })
 
@@ -250,7 +186,7 @@ writeJson(join(OUT, 'package.json'), {
     './locale/zh.json': './locale/zh.json',
     './package.json': './package.json',
   },
-  files: ['lib/', 'locale/', 'skills/', 'cordis.patch.yml', 'icon.svg', 'icon.png', 'README.md', 'CHANGELOG.md', 'IMPROVEMENTS.md', 'LICENSE'],
+  files: ['lib/', 'locale/', 'skills/', 'cordis.patch.yml', 'icon.svg', 'icon.png', 'LICENSE'],
   dsh: {
     bundle: { patch: './cordis.patch.yml' },
     client: { inject: ['@deepseek-ai/dsh-client-ui-slots'], platform: 'web' },
@@ -268,7 +204,6 @@ writeJson(join(OUT, 'package.json'), {
   ...(REPO_URL
     ? {
         repository: { type: 'git', url: REPO_URL.startsWith('git+') ? REPO_URL : `git+${REPO_URL}`, directory: 'packages/recallnest' },
-        homepage: `${REPO_URL.replace(/^git\+/, '').replace(/\.git$/, '')}#readme`,
         bugs: { url: `${REPO_URL.replace(/^git\+/, '').replace(/\.git$/, '')}/issues` },
       }
     : {}),
@@ -283,12 +218,7 @@ writeJson(join(OUT, 'package.json'), {
   sourceDigest: sourceDigest(ROOT),
 })
 writeFileSync(join(OUT, 'cordis.patch.yml'), PATCH, 'utf8')
-writeFileSync(join(OUT, 'README.md'), README, 'utf8')
-writeFileSync(join(OUT, 'CHANGELOG.md'), CHANGELOG, 'utf8')
-writeFileSync(join(OUT, 'IMPROVEMENTS.md'), IMPROVEMENTS, 'utf8')
 writeFileSync(join(OUT, 'LICENSE'), MIT_LICENSE, 'utf8')
-
-// ------------------------------------------------------------------ checks
 
 let bad = 0
 for (const file of emitted) {
@@ -303,23 +233,19 @@ for (const spec of ['./provider/apply.js', './tools/apply.js', './inject/apply.j
   if (!entry.includes(`'${spec}'`)) { console.error(`ENTRY IMPORT MISSING ${spec} (rewrite did not apply)`); bad++ }
 }
 
-// patch:必须只有一行 insert,且 name 就是包名(这条在 dsh-market 那边叫 preflight:
-// dsh-market → dshmarket 改名后,1.0.0 与 1.0.1 都因为这类裸字符串发过坏包)
+// patch 必须只有一行 insert，且 name 就是包名。
 const patchText = readFileSync(join(OUT, 'cordis.patch.yml'), 'utf8')
 const patchNames = [...patchText.matchAll(/^\s*name:\s*'([^']+)'/gm)].map((m) => m[1])
 if (patchNames.length !== 1 || patchNames[0] !== NAME) {
   console.error(`PATCH NAME FAIL: expected exactly one name '${NAME}', got ${JSON.stringify(patchNames)}`)
   bad++
 }
-// package.json:单包必须同时带 dsh.bundle 与 dsh.client,并且导出 ./client
 const meta = JSON.parse(readFileSync(join(OUT, 'package.json'), 'utf8'))
 if (meta.name !== NAME) { console.error(`PACKAGE NAME FAIL: ${meta.name} != ${NAME}`); bad++ }
 if (meta.dsh?.bundle?.patch === undefined) { console.error('PACKAGE FAIL: missing dsh.bundle.patch'); bad++ }
 if (meta.dsh?.client?.platform !== 'web') { console.error('PACKAGE FAIL: missing dsh.client.platform=web'); bad++ }
 if (meta.exports?.['./client'] !== './lib/client.js') { console.error('PACKAGE FAIL: missing exports["./client"]'); bad++ }
-// 显示名 / 描述:宿主只读包内 locale/<lang>.json,而且必须能通过 exports 解析到
-// (Node ESM 解析)。缺任何一步都**静默**回退成包名 / package.json description ——
-// 插件列表里就还是 @pu-han/recallnest 那一长串。
+// 显示名/描述只读包内 locale，且必须能通过 exports 解析到；否则静默回退成包名/description。
 for (const lang of ['en', 'zh']) {
   const file = join(OUT, 'locale', `${lang}.json`)
   if (!existsSync(file)) { console.error(`LOCALE FAIL: missing locale/${lang}.json`); bad++; continue }
@@ -341,13 +267,8 @@ if (!declared) { console.error('CLIENT FAIL: no window.__ModuleLoader__.load({ i
 else if (declared[1] !== NAME) { console.error(`CLIENT ID FAIL: bundle registers "${declared[1]}" but the package is "${NAME}"`); bad++ }
 else console.log(`client id check: "${declared[1]}" == package name ✓`)
 
-// 加载验证:用**普通 node**(没有 --experimental-strip-types)import 入口,
-// 证明产物在真实安装环境里能解析、能被加载。
-//
-// HOST_MODULES 要指向一个 **@deepseek-ai 目录**(即里面直接是 cordis / dsh-tools /
-// dsh-llm … 这些包目录)。整棵树用一个 junction 挂到 <out>/node_modules/@deepseek-ai:
-// 这样每个宿主包要的兄弟包都会命中同一层 parent/node_modules/@deepseek-ai/<name>,
-// 与真实 profile 的解析路径一致。
+// 加载验证：用普通 node import 入口，证明产物在真实安装环境能解析加载。
+// HOST_MODULES 指向 @deepseek-ai 目录，用 junction 挂到 <out>/node_modules/@deepseek-ai，匹配真实 profile 的解析路径。
 function verifyLoads() {
   if (!HOST_MODULES) {
     console.log('skip load proof: pass --host-modules <dir-of-@deepseek-ai> (or set DSH_HOST_MODULES) to enable it')
@@ -393,8 +314,6 @@ const count = (dir) => {
 }
 const { n, bytes } = count(OUT)
 console.log(`\nbuilt ${NAME}@${VERSION}: ${n} files, ${(bytes / 1024).toFixed(1)} KiB -> ${relative(ROOT, OUT)}`)
-
-// ------------------------------------------------------------------ place
 
 if (PLACE) {
   rmSync(PLACE_DIR, { recursive: true, force: true })

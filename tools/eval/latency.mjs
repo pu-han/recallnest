@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 /**
- * 向量/真实 LLM 延迟基准：
- *  - 可选调用 OpenAI 兼容 embeddings 端点（默认 DSH_EVAL_EMBED_ENDPOINT，否则 http://127.0.0.1:8078/v1/embeddings）测查询嵌入 p50/p95；
- *  - 可选用 DSH_EVAL_LLM_ENDPOINT / DSH_EVAL_LLM_MODEL 测抽取/调参式 chat 调用延迟；
- *  - 纯本地合成向量：brute-force 与 HNSW-lite 构建/查询 p50/p95（1024 维）。
+ * 向量/真实 LLM 延迟基准：嵌入、chat 调用与本地 ANN 构建/查询延迟。
  * 不可用端点自动 SKIP，不阻塞 CI。
  */
 import { performance } from 'node:perf_hooks'
@@ -36,7 +33,6 @@ function stats(latencies) {
   }
 }
 const report = { embed: null, chat: null, ann: null }
-// 1. embedding endpoint
 try {
   const latencies = []
   let dim = 0
@@ -58,7 +54,6 @@ try {
 } catch (error) {
   report.embed = { skipped: true, reason: String(error?.message ?? error).slice(0, 120) }
 }
-// 2. chat endpoint (optional)
 if (llmEndpoint !== '' && llmModel !== '') {
   try {
     const latencies = []
@@ -80,7 +75,6 @@ if (llmEndpoint !== '' && llmModel !== '') {
 } else {
   report.chat = { skipped: true, reason: '未配置 DSH_EVAL_LLM_ENDPOINT / DSH_EVAL_LLM_MODEL' }
 }
-// 3. synthetic ANN benchmark
 function mulberry32(seed) {
   let a = seed >>> 0
   return () => {

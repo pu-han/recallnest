@@ -187,6 +187,40 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
         catch (error) { noteError("source/memory-inject/src/apply.ts", error); }
         return fallback;
     };
+    // 优先用会话当前模型，没有会话时退回宿主默认模型。
+    const currentModelFor = (sessionId: string): {
+        provider: string;
+        model: string;
+    } | undefined => {
+        try {
+            const agent = (ctx.get('agents') as {
+                get?: (id: string) => {
+                    model?: {
+                        current?: () => {
+                            provider?: unknown;
+                            model?: unknown;
+                        } | undefined;
+                    };
+                } | undefined;
+            } | undefined)?.get?.(sessionId);
+            const current = agent?.model?.current?.();
+            if (typeof current?.provider === 'string' && typeof current?.model === 'string')
+                return { provider: current.provider, model: current.model };
+        }
+        catch (error) { noteError("source/memory-inject/src/apply.ts:model", error); }
+        try {
+            const selection = (ctx.get('agentDefaultModel') as {
+                currentSelection?: () => {
+                    provider?: unknown;
+                    model?: unknown;
+                };
+            } | undefined)?.currentSelection?.();
+            if (typeof selection?.provider === 'string' && typeof selection?.model === 'string')
+                return { provider: selection.provider, model: selection.model };
+        }
+        catch (error) { noteError("source/memory-inject/src/apply.ts:model", error); }
+        return undefined;
+    };
     const recallCfg = (): InjectConfig => {
         const settings = settingsOf().recall;
         return { enabled: enabled && settings.enabled, topK: settings.topK, tokenBudget: settings.tokenBudget };
@@ -831,15 +865,7 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                     ...(typeof memory?.save === 'function'
                         ? { save: (input) => memory.save!(input) }
                         : {}),
-                    defaultSelection: () => (ctx.get('agentDefaultModel') as {
-                        currentSelection?: () => {
-                            provider?: unknown;
-                            model?: unknown;
-                        };
-                    } | undefined)?.currentSelection?.() as {
-                        provider?: string;
-                        model?: string;
-                    } | undefined,
+                    defaultSelection: () => currentModelFor(sessionId),
                     audit: (entry) => {
                         recordAudit({
                             kind: 'evaluation',
@@ -1016,18 +1042,10 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                     maxChanges: cfg.maxChanges,
                 };
                 const tuneOutcome = await runTune({
-                    cfg: { model: cfg.model, maxChanges: cfg.maxChanges },
+                    cfg: { maxChanges: cfg.maxChanges },
                     settings,
                     input,
-                    defaultSelection: () => (ctx.get('agentDefaultModel') as {
-                        currentSelection?: () => {
-                            provider?: unknown;
-                            model?: unknown;
-                        };
-                    } | undefined)?.currentSelection?.() as {
-                        provider?: string;
-                        model?: string;
-                    } | undefined,
+                    defaultSelection: () => currentModelFor(sessionId),
                     stream: (options) => llm.stream!(options),
                 });
                 if (tuneOutcome.status === 'skipped') {
@@ -1136,15 +1154,7 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                     records: group.records as never[],
                     now: Date.now(),
                     scope: group.scope,
-                    defaultSelection: () => (ctx.get('agentDefaultModel') as {
-                        currentSelection?: () => {
-                            provider?: unknown;
-                            model?: unknown;
-                        };
-                    } | undefined)?.currentSelection?.() as {
-                        provider?: string;
-                        model?: string;
-                    } | undefined,
+                    defaultSelection: () => currentModelFor(sessionId),
                     stream: (options) => llm.stream!(options),
                     save: (input) => memory.save!(input),
                     audit: (entry) => {
@@ -1231,15 +1241,7 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                     records: group.records as never[],
                     now: Date.now(),
                     scope: group.scope,
-                    defaultSelection: () => (ctx.get('agentDefaultModel') as {
-                        currentSelection?: () => {
-                            provider?: unknown;
-                            model?: unknown;
-                        };
-                    } | undefined)?.currentSelection?.() as {
-                        provider?: string;
-                        model?: string;
-                    } | undefined,
+                    defaultSelection: () => currentModelFor(sessionId),
                     stream: (options) => llm.stream!(options),
                     save: (input) => memory.save!(input),
                     audit: (entry) => {
@@ -1260,6 +1262,28 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
             finally {
                 inductionInFlight = false;
             }
+        })();
+    };
+    // 节律 tick 由 turn/end 触发，这里只做 10 分钟节流，是否到点由 proactiveTick 判断。
+    let proactiveTickInFlight = false;
+    let lastProactiveCheckAt = 0;
+    const maybeProactiveTick = (): void => {
+        if (proactiveTickInFlight)
+            return;
+        const now = Date.now();
+        if (now - lastProactiveCheckAt < 10 * 60_000)
+            return;
+        lastProactiveCheckAt = now;
+        const memory = ctx.get('memory') as MemoryWithInject | undefined;
+        if (typeof memory?.proactiveTick !== 'function')
+            return;
+        proactiveTickInFlight = true;
+        void (async () => {
+            try {
+                await memory.proactiveTick();
+            }
+            catch (error) { noteError("source/memory-inject/src/apply.ts:proactive", error); }
+            finally { proactiveTickInFlight = false; }
         })();
     };
     const rulesDelta = new RulesDeltaInjector();
@@ -1294,6 +1318,8 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                     maybeReplay(sessionId, workspaceOf(session));
                 if (type === 'turn/end')
                     maybeInduction(sessionId, workspaceOf(session));
+                if (type === 'turn/end')
+                    maybeProactiveTick();
                 if (type === 'tool/call')
                     rememberMemoryToolCall(sessionId, data);
                 if (type === 'compaction/start' || type === 'compaction/end') {
@@ -1975,8 +2001,19 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
             if (recall?.text) {
                 parts.push(recall.text);
                 messageChannels.add('recall');
-                if (sessionId !== undefined)
+                if (sessionId !== undefined) {
                     noteInjected(sessionId, recall.ids);
+                    if (recall.ids.length > 0 && typeof memory.setWorkingSet === 'function') {
+                        try {
+                            const previous = typeof memory.workingSetIds === 'function'
+                                ? memory.workingSetIds(sessionId)
+                                : [];
+                            const merged = [...new Set([...recall.ids, ...(Array.isArray(previous) ? previous : [])])].slice(0, 50);
+                            memory.setWorkingSet(merged, sessionId);
+                        }
+                        catch (error) { noteError("source/memory-inject/src/apply.ts:working-set", error); }
+                    }
+                }
             }
             if (recall !== undefined) {
                 const queryField = sanitizeAuditText(recall.query);

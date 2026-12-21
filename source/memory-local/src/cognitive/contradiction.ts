@@ -10,6 +10,10 @@ const STOP_WORDS = new Set([
     'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'were', 'have', 'has',
     'not', 'but', 'you', 'your', 'can', 'will', 'all', 'any', 'our', 'out', 'use', 'only',
 ]);
+const BYTE_UNITS: Record<string, number> = {
+    b: 1, kb: 1000, mb: 1000 ** 2, gb: 1000 ** 3, tb: 1000 ** 4,
+    kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3, tib: 1024 ** 4,
+};
 export interface ExtractedClaims {
     numbers: number[];
     paths: string[];
@@ -241,4 +245,135 @@ export function assessContradiction(leftContent: string, rightContent: string, o
 }
 export function assessRecordContradiction(a: MemoryRecord, b: MemoryRecord, options: ContradictionOptions = {}): ContradictionAssessment {
     return assessContradiction(a.content, b.content, options);
+}
+
+export interface AlignedDetailConflict {
+    conflicted: boolean;
+    numeric: boolean;
+    path: boolean;
+    identifier: boolean;
+    similarity: number;
+}
+
+interface AlignedDetailToken {
+    kind: 'num' | 'path' | 'id';
+    value: string;
+}
+
+function splitClaimSentences(content: string): string[] {
+    return content
+        .split(/[\n。！？；;!?]+/u)
+        .map((part) => part.trim())
+        .filter((part) => part !== '');
+}
+
+function scanAlignedDetails(sentence: string): {
+    frame: string;
+    tokens: AlignedDetailToken[];
+} {
+    const pattern = /(https?:\/\/[^\s]+)|((?:\/[\w.\-]+){2,})|([A-Za-z]:\\[^\s]+)|(-?\d+(?:[.,]\d+)*)|([A-Za-z][a-z0-9_+.\-]{2,})/g;
+    const tokens: AlignedDetailToken[] = [];
+    let frame = '';
+    let last = 0;
+    for (const match of sentence.matchAll(pattern)) {
+        const index = match.index ?? 0;
+        if (index < last)
+            continue;
+        const raw = match[0];
+        let kind: AlignedDetailToken['kind'];
+        let value: string;
+        let consumed = raw.length;
+        if (match[1] !== undefined || match[2] !== undefined || match[3] !== undefined) {
+            kind = 'path';
+            value = raw;
+        }
+        else if (match[4] !== undefined) {
+            kind = 'num';
+            value = raw.replace(/,/g, '');
+            const unitMatch = /^\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)\b/i.exec(sentence.slice(index + raw.length));
+            if (unitMatch !== null) {
+                const unit = BYTE_UNITS[unitMatch[1]!.toLowerCase()];
+                const numeric = Number(value);
+                if (unit !== undefined && Number.isFinite(numeric)) {
+                    value = `bytes:${Math.round(numeric * unit)}`;
+                    consumed += unitMatch[0].length;
+                }
+            }
+        }
+        else {
+            const id = raw.toLowerCase();
+            if (STOP_WORDS.has(id)) {
+                frame += sentence.slice(last, index) + raw;
+                last = index + raw.length;
+                continue;
+            }
+            kind = 'id';
+            value = id;
+        }
+        frame += sentence.slice(last, index) + `<${kind}>`;
+        tokens.push({ kind, value });
+        last = index + consumed;
+    }
+    frame += sentence.slice(last);
+    return { frame, tokens };
+}
+
+function frameJaccard(left: string, right: string): number {
+    const a = new Set(textTokens(left));
+    const b = new Set(textTokens(right));
+    if (a.size === 0 || b.size === 0)
+        return 0;
+    let common = 0;
+    for (const token of a)
+        if (b.has(token))
+            common++;
+    return clamp01(common / (a.size + b.size - common));
+}
+
+/** 只比较同一句式里同位置的关键细节；互补记录里多出来的字段不算冲突。 */
+export function alignedDetailConflict(leftContent: string, rightContent: string, options: {
+    frameSimilarity?: number;
+} = {}): AlignedDetailConflict {
+    const threshold = clamp01(options.frameSimilarity ?? 0.6);
+    const leftSentences = splitClaimSentences(leftContent);
+    const rightSentences = splitClaimSentences(rightContent);
+    const out: AlignedDetailConflict = { conflicted: false, numeric: false, path: false, identifier: false, similarity: 0 };
+    for (const leftSentence of leftSentences) {
+        const left = scanAlignedDetails(leftSentence);
+        if (left.tokens.length === 0)
+            continue;
+        for (const rightSentence of rightSentences) {
+            const right = scanAlignedDetails(rightSentence);
+            if (right.tokens.length !== left.tokens.length)
+                continue;
+            const similarity = frameJaccard(left.frame, right.frame);
+            if (similarity < threshold)
+                continue;
+            let differs = false;
+            for (let index = 0; index < left.tokens.length; index++) {
+                const a = left.tokens[index]!;
+                const b = right.tokens[index]!;
+                if (a.kind === b.kind && a.value === b.value)
+                    continue;
+                differs = true;
+                if (a.kind === 'num' || b.kind === 'num')
+                    out.numeric = true;
+                if (a.kind === 'path' || b.kind === 'path')
+                    out.path = true;
+                if (a.kind === 'id' || b.kind === 'id')
+                    out.identifier = true;
+            }
+            if (!differs)
+                continue;
+            out.conflicted = true;
+            if (similarity > out.similarity)
+                out.similarity = similarity;
+        }
+    }
+    out.similarity = Number(out.similarity.toFixed(4));
+    return out;
+}
+
+export function hasAlignedCriticalDetailConflict(leftContent: string, rightContent: string): boolean {
+    return alignedDetailConflict(leftContent, rightContent).conflicted;
 }

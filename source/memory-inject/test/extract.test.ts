@@ -26,9 +26,9 @@ test('LLM 自动抽取：默认关闭，并按边界归一化配置', () => {
     assert.equal(normalizeInjectSettings({}).extract.enabled, false);
     assert.equal(normalizeInjectSettings({ extract: { enabled: true } }).extract.enabled, true);
     const normalized = normalizeInjectSettings({
-        extract: { enabled: true, model: '  deepseek-official/deepseek-chat ', scope: 'global', maxItems: 99, minChars: 1 },
+        extract: { enabled: true, scope: 'global', maxItems: 99, minChars: 1 },
     });
-    assert.equal(normalized.extract.model, 'deepseek-official/deepseek-chat');
+    assert.equal('model' in normalized.extract, false);
     assert.equal(normalized.extract.scope, 'global');
     assert.equal(normalized.extract.maxItems, 10);
     assert.equal(normalized.extract.minChars, 100);
@@ -51,7 +51,7 @@ test('LLM 自动抽取：prompt 带角色标签', () => {
     assert.match(prompt, /助手：好的/);
 });
 const cfg = (patch: Partial<ExtractionConfig> = {}): ExtractionConfig => ({
-    enabled: true, model: '', scope: 'project', maxItems: 3, minChars: 10, maxPerDay: 20, ...patch,
+    enabled: true, scope: 'project', maxItems: 3, minChars: 10, maxPerDay: 20, ...patch,
 });
 const transcript = [{ role: 'user', text: '记住：周五晚上部署，偏好中文回复，发布前要跑全量测试。' }];
 test('LLM 自动抽取：默认用当前接入模型，保存为候选并记录审计', async () => {
@@ -99,14 +99,14 @@ test('LLM 自动抽取：默认用当前接入模型，保存为候选并记录�
         selected: { contentIds: ['id-1', 'id-2'], hintIds: [], count: 2 },
     });
 });
-test('LLM 自动抽取：自定义 provider/model 优先于默认选择；global 作用域', async () => {
+test('LLM 自动抽取：始终使用当前 DSH 模型；global 作用域', async () => {
     let seen: { provider?: string; model?: string } = {};
     let scope = '';
     const result = await runExtraction({
-        cfg: cfg({ model: 'prov-x/model-y', scope: 'global' }),
+        cfg: cfg({ scope: 'global' }),
         transcript,
         workspace: '/w',
-        defaultSelection: () => ({ provider: 'should-not', model: 'be-used' }),
+        defaultSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
         stream: (options) => {
             seen = options;
             return (async function* () {
@@ -119,8 +119,8 @@ test('LLM 自动抽取：自定义 provider/model 优先于默认选择；global
         },
     });
     assert.equal(result.status, 'saved');
-    assert.equal(seen.provider, 'prov-x');
-    assert.equal(seen.model, 'model-y');
+    assert.equal(seen.provider, 'deepseek-official');
+    assert.equal(seen.model, 'deepseek-chat');
     assert.equal(scope, 'global');
 });
 test('LLM 自动抽取：没有可用模型 / 超过每日上限 / 流失败', async () => {

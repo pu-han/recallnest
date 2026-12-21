@@ -1,7 +1,5 @@
 export interface RerankConfig {
     enabled: boolean;
-    provider: string;
-    model: string;
     timeoutMs: number;
     dailyBudgetTokens: number;
     weight: number;
@@ -9,8 +7,6 @@ export interface RerankConfig {
 }
 export const defaultRerankConfig: RerankConfig = {
     enabled: true,
-    provider: '',
-    model: '',
     timeoutMs: 1500,
     dailyBudgetTokens: 200000,
     weight: 0.6,

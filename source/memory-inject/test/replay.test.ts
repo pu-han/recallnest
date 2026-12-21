@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReplayPrompt, parseReplayProposals, runReplay, type ReplayConfig, type ReplaySaveInput } from '../src/replay.ts';
 const cfg = (patch: Partial<ReplayConfig> = {}): ReplayConfig => ({
-    enabled: true, model: '', intervalHours: 24, maxItems: 3, batchSize: 8, ...patch,
+    enabled: true, intervalHours: 24, maxItems: 3, batchSize: 8, ...patch,
 });
 const records = [
     { id: 'rec-a', content: '发布窗口是周五晚上九点，负责人陈默。', kind: 'fact', importance: 0.7, createdAt: Date.UTC(2026, 11, 18, 8, 0, 0) },
@@ -25,8 +25,9 @@ test('回放运行：取 batch → mock 模型流 → 保存为候选（带 deri
     const saves: ReplaySaveInput[] = [];
     const audits: Array<{ outcome: string; reasonCode: string }> = [];
     const result = await runReplay({
-        cfg: cfg({ model: 'p/m' }),
+        cfg: cfg(),
         records,
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
         now: Date.UTC(2026, 11, 19, 8, 0, 0),
         scope: 'global',
         stream: () => (async function* () {
@@ -50,7 +51,8 @@ test('回放运行：取 batch → mock 模型流 → 保存为候选（带 deri
     assert.match(prompt, /\[rec-a\]/);
     assert.match(prompt, /发布窗口/);
     const empty = await runReplay({
-        cfg: cfg({ model: 'p/m' }), records,
+        cfg: cfg(), records,
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
         stream: () => (async function* () { yield { type: 'text-delta', text: '[]' }; })(),
         save: async () => ({ id: 'x' }),
     });

@@ -1,16 +1,6 @@
 #!/usr/bin/env node
 /**
- * 打包产物安装验证：按 **装进用户机器后的样子** 验证，而不是看仓库源码。
- *
- * 背景：1.7.0–1.7.5 换图标时连出 6 个补丁，其中「318 KB 图标超过宿主 256 KiB
- * 上限」会让插件整个被停用 —— 构建能过、测试能过，只有真正安装才暴露。
- *
- * 这里做的事：
- *   1. 只把 package.json `files` 白名单里的东西复制到临时目录（= 安装后的形态）；
- *   2. 按宿主规则校验图标（存在 / ≤256 KiB / PNG 或 SVG 签名）、exports 目标；
- *   3. 从临时目录加载入口与四个半边，确认能 import；
- *   4. 断言工具注册表是 10 个。
- *
+ * 按安装后的形态验证打包产物：仅复制 files 白名单、校验图标与 exports、加载入口与四个半边。
  * 用法：node tools/verify-packed-install.mjs [--package packages/recallnest]
  */
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
@@ -36,7 +26,6 @@ const iconField = typeof meta.icon === 'string' ? meta.icon.replace(/^\.\//, '')
 
 const dir = mkdtempSync(join(tmpdir(), 'dsh-packed-install-'))
 try {
-  // ── 1. 只复制 files 白名单：这正是 pnpm 安装时保留的内容 ──
   const files = Array.isArray(meta.files) ? meta.files : []
   if (files.length === 0) bad('files 白名单', 'package.json 没有 files，安装内容不可控')
   for (const entry of files) {
@@ -47,7 +36,6 @@ try {
   }
   ok('files 白名单复制', `${files.length} 项`)
 
-  // ── 2. 宿主元数据规则 ──
   if (iconField === '') bad('图标', 'package.json 没有 icon 字段')
   else {
     const iconPath = join(dir, iconField)
@@ -69,7 +57,7 @@ try {
     bad('exports 目标缺失', `${sub} → ${file}`)
   }
 
-  // ── 3. 从「安装后的目录」加载，确认没有依赖仓库里没打包的文件 ──
+  // 从安装后的目录加载，确认不依赖仓库里未打包的文件。
   const CORDIS = 'data:text/javascript,' + encodeURIComponent('export class Service { constructor(ctx, name) { this.ctx = ctx; this.name = name } }')
   const TOOLS = 'data:text/javascript,' + encodeURIComponent('export function defineTool(spec) { return spec }')
   const LLM = 'data:text/javascript,' + encodeURIComponent('export function createUserMessage(input) { return { role: "user", content: [], source: { kind: "memory" } } }')
@@ -99,7 +87,6 @@ try {
   if (names.length === 16) ok('工具注册', names.join(','))
   else bad('工具数量', `期望 16 个，实际 ${names.length}：${names.join(',')}`)
 
-  // ── 4. 客户端 bundle 必须注册自己的包名 ──
   const client = readFileSync(join(dir, 'lib', 'client.js'), 'utf8')
   const declared = client.match(/__ModuleLoader__\.load\(\{\s*id:\s*'([^']+)'/)
   if (declared?.[1] !== meta.name) bad('客户端 bundle', `注册 id ${declared?.[1] ?? '(无)'} != 包名 ${meta.name}`)

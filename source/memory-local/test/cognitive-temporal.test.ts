@@ -113,6 +113,19 @@ test('planValidityOnConflict：相似度不到冲突区 → 不相干，不失�
     assert.equal(plan.invalidateOld, false);
     assert.equal(plan.reason, 'unrelated');
 });
+test('planValidityOnConflict：互补记录的细节差异不算关键冲突', () => {
+    const store = freshStore();
+    const old = save(store, '部署在 /data/app，端口 8080，版本 0.3.0-rc.4');
+    const plan = planValidityOnConflict({
+        oldRecord: old,
+        newContent: '配置在 /data/app，端口 8080，权限 600',
+        similarity: 0.75,
+        now: NOW,
+    });
+    assert.equal(plan.invalidateOld, false);
+    assert.equal(plan.reason, 'soft-conflict');
+    assert.equal(plan.validUntil, undefined);
+});
 test('planValidityOnConflict：相关但无关键细节冲突 → 只标冲突，不失效', () => {
     const store = freshStore();
     const old = save(store, '使用 pnpm 安装依赖');

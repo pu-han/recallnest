@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         感谢反馈。**请先升级到最新 Release** 再复现；旧版本的问题可能已经修复。
-        安全漏洞请不要用这个模板，见 [SECURITY.md](https://github.com/pu-han/recallnest/blob/main/SECURITY.md)。
+        安全漏洞请不要用这个模板，请通过 GitHub 仓库的 Security → Report a vulnerability 私密提交。
 
   - type: textarea
     id: what-happened

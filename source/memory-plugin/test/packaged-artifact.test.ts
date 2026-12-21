@@ -15,7 +15,7 @@ test('0.102.0：files 清单里的每个路径都真实存在（缺文件 = 安�
     for (const entry of meta.files ?? []) {
         assert.ok(existsSync(join(PKG, entry)), `${entry} 在 files 里但产物中不存在`);
     }
-    for (const required of ['lib/index.js', 'lib/client.js', 'locale/zh.json', 'locale/en.json', 'icon.png', 'README.md', 'CHANGELOG.md', 'LICENSE', 'cordis.patch.yml']) {
+    for (const required of ['lib/index.js', 'lib/client.js', 'locale/zh.json', 'locale/en.json', 'icon.png', 'LICENSE', 'cordis.patch.yml']) {
         assert.ok(existsSync(join(PKG, required)), `${required} 缺失`);
     }
 });

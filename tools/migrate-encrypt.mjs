@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * 全量内容加密迁移：要求启用 security.encryptAll（本工具以 encryptAll:true 打开库），
- * 对所有作用域强制整写，把已有明文记录加密落盘。
+ * 全量内容加密迁移：以 encryptAll:true 打开库，强制整写所有作用域，把已有明文记录加密落盘。
  * 用法：npm run migrate:encrypt -- --store <记忆库目录> [--dry-run] [--json]
  */
 import { homedir } from 'node:os'

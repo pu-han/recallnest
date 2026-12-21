@@ -1,19 +1,6 @@
 /**
- * 离线检索评测的共享实现（零依赖；直接 import 项目 TS 源码运行）。
- *
- * 设计原则：
- *  1) **用产品里真实的纯函数**，不在评测器里另写一套打分：词法/向量召回、混合权重、
- *     强度排序、floor/dedupe/MMR 全部 import 自 `source/memory-local/src/`。评测器只负责
- *     组装候选、跑矩阵、算指标，以及（重要的）把结果 id 映射回 **group 级标注**。
- *  2) **可复现**：合成集由固定 seed 构造；嵌入可选真实 bge-m3 或确定性合成向量；
- *     所有配置、阈值、依赖模块 hash 都写进报告。
- *  3) **失败不红**：嵌入服务不可用 → 自动退回合成嵌入并注明；公开集下载失败 →
- *     标记「未接入」并继续。脚本退出码恒 0。
- *
- * 唯一没有完全 1:1 复刻产品检索路径的部分（都在报告里注明）：
- *  - 不跑 storage / scope 可见性过滤（语料里没有休眠/墓碑/过期记录）；
- *  - 不跑 LLM 重排与 Rocchio 查询扩展（默认关闭）；
- *  - 不跑 ANN（评测集规模用全量余弦即可，且 ANN 是性能优化不是召回口径）。
+ * 离线检索评测的共享实现：用产品纯函数复刻 memory_search 的候选 → 排序 → 整形流程。
+ * 脚本退出码恒 0：嵌入不可用退回合成嵌入，公开集下载失败标记「未接入」并继续。
  */
 
 import { execFileSync } from 'node:child_process'
@@ -42,14 +29,9 @@ import { blendHybrid, hybridWeights, queryProfile } from '../../source/memory-lo
 import { explainCandidate } from '../../source/memory-local/src/retrieval/rank.ts'
 import { scopeTier } from '../../source/memory-local/src/scope.ts'
 
-/** 仓库根目录（tools/eval/lib.mjs → ../../）。 */
 export const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
 
-// ---------------------------------------------------------------------------
-// 时间有效性加权（cognitive/temporal）——可选依赖：导入失败就降级为不加权，
-// 不让"别人正在改 cognitive/"这件事把评测脚本搞崩。
-// ---------------------------------------------------------------------------
-
+// 时间有效性加权是可选依赖：导入失败就降级为不加权，不让 cognitive/ 的改动把评测脚本搞崩。
 let temporalBoost = () => 1
 let temporalProblem = null
 try {
@@ -59,11 +41,7 @@ try {
   temporalProblem = `cognitive/temporal.ts 导入失败，本报告未启用时间有效性加权：${error?.message ?? error}`
 }
 
-// ---------------------------------------------------------------------------
-// BM25 + RRF 词法通道（0.40.0-P0，工作树 WIP 阶段）——同样是可选依赖：
-// 模块不存在/还在改就退回经典词法，报告里会写明「未接入对照」。
-// ---------------------------------------------------------------------------
-
+// BM25/RRF 是可选依赖：模块缺失就退回经典词法，报告里写明「未接入对照」。
 let bm25Module = null
 let fusionModule = null
 let fusionProblem = null
@@ -76,19 +54,15 @@ try {
   fusionProblem = `BM25/RRF 模块导入失败，词法通道对照不可用：${error?.message ?? error}`
 }
 
-/** 工作树里 BM25/RRF 可用时为 true。 */
+/** BM25/RRF 可用时为 true。 */
 export const FUSION_AVAILABLE = bm25Module !== null && fusionModule !== null
 
-/** BM25/RRF 对照的可用状态（报告里要写明是"没接入"还是"没 merge"）。 */
+/** BM25/RRF 对照的可用状态。 */
 export function fusionStatus() {
   return { available: FUSION_AVAILABLE, problem: fusionProblem }
 }
 
-
-// ---------------------------------------------------------------------------
-// 默认配置：与 0.35.0 产品默认值一致（index.ts 的 retrieval/shaping 配置）
-// ---------------------------------------------------------------------------
-
+// 默认配置：与产品默认值一致（index.ts 的 retrieval/shaping 配置）。
 export const DEFAULT_CONFIG = Object.freeze({
   /** 最终返回条数（memory_search 默认 topK=5） */
   topK: 5,
@@ -108,28 +82,27 @@ export const DEFAULT_CONFIG = Object.freeze({
   mmrLambda: 0.7,
   /** 同义合并余弦阈值 */
   dedupeThreshold: 0.85,
-  /** 强度排序（false = 回退到 0.32 的 recordScore） */
+  /** 强度排序（false = 回退到 recordScore） */
   strengthRanking: true,
   /** 时间有效性加权（validUntil/updatedAt） */
   temporalWeighting: true,
-  /** 词法通道：classic = 0.35 的 lexicalScore + 自适应阈值；fusion = 工作树 0.40-P0 的 BM25 + RRF */
+  /** 词法通道：classic = lexicalScore + 自适应阈值；fusion = BM25 + RRF */
   lexicalMode: 'classic',
-  /** BM25 参数（与 index.ts 0.40.0-P0 默认值一致） */
+  /** BM25 参数 */
   bm25K1: 1.2,
   bm25B: 0.75,
   bm25TagsWeight: 1.5,
-  /** RRF 平滑常数与两路权重（与 index.ts 一致） */
+  /** RRF 平滑常数与两路权重 */
   rrfK: 60,
   fusionLexicalWeight: 1,
   fusionVectorWeight: 1,
   /**
-   * RRF 融合加成系数：index.ts 里写作 `1 + 0.1 * fusionBonus`（注释写 +20%，代码是 10%，
-   * 以代码为准）。工作树仍在迭代，报告里会记录 index.ts 的 hash，合并后重跑对照。
+   * RRF 融合加成系数：index.ts 里注释写 +20%，代码实际是 10%，以代码为准。
    */
   fusionBonusWeight: 0.1,
 })
 
-/** 矩阵开关：strengthRanking / MMR / dedupe / floor 四维全因子，外加一个「产品默认」。 */
+/** 矩阵开关：strengthRanking / MMR / dedupe / floor 四维全因子。 */
 const FLAG_COMBOS = [
   ['base', { strengthRanking: false, mmr: false, dedupe: false, floor: 0 }],
   ['+strength', { strengthRanking: true, mmr: false, dedupe: false, floor: 0 }],
@@ -149,7 +122,6 @@ const FLAG_COMBOS = [
   ['all (product default)', { strengthRanking: true, mmr: true, dedupe: true, floor: 0.2 }],
 ]
 
-/** 16 组配置，`base` 在最前、产品默认在最后。 */
 export const MATRIX_CONFIGS = FLAG_COMBOS.map(([label, flags]) => ({
   label,
   strengthRanking: flags.strengthRanking,
@@ -158,15 +130,10 @@ export const MATRIX_CONFIGS = FLAG_COMBOS.map(([label, flags]) => ({
   floor: flags.floor,
 }))
 
-/** 矩阵配置展开成完整检索配置。 */
 export function resolveConfig(overrides = {}) {
   const merged = { ...DEFAULT_CONFIG, ...overrides }
   return { ...merged, dedupeThreshold: merged.dedupe ? DEFAULT_CONFIG.dedupeThreshold : 0 }
 }
-
-// ---------------------------------------------------------------------------
-// 杂项
-// ---------------------------------------------------------------------------
 
 export function sha256(text) {
   return createHash('sha256').update(text).digest('hex')
@@ -181,27 +148,18 @@ const mean = (values) => (values.length === 0 ? 0 : values.reduce((sum, v) => su
 
 const clamp01 = (value) => Math.min(1, Math.max(0, value))
 
-/** `+0.0312` / `-0.0100` 这类带符号差值。 */
 export function signed(value, digits = 4) {
   const n = Number.isFinite(value) ? value : 0
   return `${n >= 0 ? '+' : ''}${n.toFixed(digits)}`
 }
 
-/** 3~4 位有效数字的百分比展示。 */
 export function pct(value, digits = 1) {
   return `${(value * 100).toFixed(digits)}%`
 }
 
-// ---------------------------------------------------------------------------
-// 嵌入：真实 bge-m3（/v1/embeddings）或确定性合成向量
-// ---------------------------------------------------------------------------
-
 /**
- * 取嵌入。返回 `{ ok, kind, model, dims, vectors, cached, note }` 或
- * `{ ok:false, reason }`（live 模式失败时由调用方决定是否降级）。
- *
- * @param {string[]} texts
- * @param {object} options
+ * 取嵌入（真实 bge-m3 或确定性合成向量）。返回 `{ ok, kind, model, dims, vectors, cached, note }`，
+ * 失败时 `{ ok:false, reason }`。
  */
 export async function loadEmbeddings(texts, options = {}) {
   const opts = {
@@ -335,10 +293,6 @@ async function embedBatch(batch, opts) {
   throw lastError ?? new Error('未知嵌入错误')
 }
 
-// ---------------------------------------------------------------------------
-// 检索：用产品纯函数复刻 memory_search 的候选 → 排序 → 整形流程
-// ---------------------------------------------------------------------------
-
 /** 预计算语料的词法索引与 id→group 映射。 */
 export function prepareIndex(dataset, vectors) {
   const records = dataset.records
@@ -356,15 +310,11 @@ export function prepareIndex(dataset, vectors) {
   return { dataset, records, vectors, tokenSets, stats, groupOf, recordById, bm25Index }
 }
 
-/**
- * 单条查询的候选集合（与配置无关：门槛/阈值是固定的产品默认值）。
- * 对应 memory_search 的 channel 1（词法）+ channel 2（向量）+ 双通道混合。
- */
+/** 单条查询的候选集合（门槛/阈值是固定的产品默认值）：词法 + 向量双通道 + 混合。 */
 export function prepareQueryCandidates(query, index, queryVector, cfg) {
   const queryTokens = tokenize(query.text)
   const candidates = new Map()
 
-  // --- channel 1: lexical（正文 + 标签）---
   for (let i = 0; i < index.records.length; i++) {
     const record = index.records[i]
     const tokenSet = index.tokenSets[i]
@@ -382,7 +332,6 @@ export function prepareQueryCandidates(query, index, queryVector, cfg) {
     candidates.set(record.id, { record, index: i, recallScore: calibrated, lexScore: calibrated, vecScore: undefined })
   }
 
-  // --- channel 2: vector（余弦 ≥ vector.minScore）---
   if (queryVector != null) {
     for (let i = 0; i < index.records.length; i++) {
       const sim = cosine(queryVector, index.vectors[i])
@@ -397,7 +346,7 @@ export function prepareQueryCandidates(query, index, queryVector, cfg) {
     }
   }
 
-  // --- 双通道融合：按查询画像动态调权（代码/数字偏词法，自然语言偏向量）---
+  // 双通道融合：按查询画像动态调权（代码/数字偏词法，自然语言偏向量）。
   const weights = hybridWeights(queryProfile(query.text))
   for (const candidate of candidates.values()) {
     if (candidate.lexScore !== undefined && candidate.vecScore !== undefined) {
@@ -409,9 +358,8 @@ export function prepareQueryCandidates(query, index, queryVector, cfg) {
     }
   }
 
-  // --- 0.40.0-P0 词法通道：BM25 补召回 + RRF 排序加成（复刻 index.ts 3660-3770）---
-  // 注意：经典词法（lexicalScore + 自适应阈值）仍是准入门槛；BM25 只补充候选，
-  // RRF 只做排序加成（不覆盖相关度），这样 floor/dedupe/MMR 的分数域不变。
+  // BM25 补召回 + RRF 排序加成：经典词法仍是准入门槛，RRF 只做排序加成（不覆盖相关度），
+  // 这样 floor/dedupe/MMR 的分数域不变。
   if (cfg.lexicalMode === 'fusion' && FUSION_AVAILABLE && index.bm25Index !== null) {
     const uniqueQueryTokens = [...new Set(queryTokens)]
     const byLexical = [...candidates.values()]
@@ -494,7 +442,7 @@ export function rankAndShape(candidates, cfg, index, now) {
       const boost = temporalBoost(record, now)
       score = base * (Number.isFinite(boost) ? boost : 1)
     }
-    // 0.40.0-P0：RRF 融合加成（只影响排序，不覆盖相关度语义）。
+    // RRF 融合加成（只影响排序，不覆盖相关度语义）。
     if (cfg.lexicalMode === 'fusion') score *= 1 + cfg.fusionBonusWeight * (candidate.fusionBonus ?? 0)
     scoreCache.set(record.id, score)
     return score
@@ -514,7 +462,7 @@ export function rankAndShape(candidates, cfg, index, now) {
     vector: index.vectors[candidate.index],
   }))
 
-  // 结果整形：地板分（作用在匹配强度上）→ 同义合并 → MMR 多样性。
+  // 整形：地板分（作用在匹配强度上）→ 同义合并 → MMR 多样性。
   if (cfg.floor > 0) shaped = shaped.filter((hit) => hit.recallScore >= cfg.floor)
   if (cfg.dedupeThreshold > 0 && shaped.length > 1) shaped = semanticDedupe(shaped, cfg.dedupeThreshold).hits
   const pickN = Math.min(shaped.length, cfg.topK)
@@ -522,10 +470,6 @@ export function rankAndShape(candidates, cfg, index, now) {
 
   return shaped.map((hit) => hit.id)
 }
-
-// ---------------------------------------------------------------------------
-// 矩阵评测
-// ---------------------------------------------------------------------------
 
 function metricBundle(evalQueries, extras, k) {
   const report = evaluate(evalQueries, k)
@@ -543,14 +487,7 @@ function metricBundle(evalQueries, extras, k) {
   }
 }
 
-/**
- * 跑 16 组配置 × 词法通道（classic / fusion）的完整矩阵。
- *
- * @param {object} dataset {records, queries, now}
- * @param {object} index   prepareIndex()
- * @param {Array<Float32Array>} queryVectors 与 dataset.queries 对齐
- * @param {{k?: number, log?: Function, lexicalModes?: string[]}} options
- */
+/** 跑 16 组配置 × 词法通道（classic / fusion）的完整矩阵；queryVectors 与 dataset.queries 对齐。 */
 export function runMatrix(dataset, index, queryVectors, options = {}) {
   const k = options.k ?? DEFAULT_CONFIG.topK
   const log = options.log ?? (() => {})
@@ -626,10 +563,6 @@ export function runMatrix(dataset, index, queryVectors, options = {}) {
   return { k, lexicalModes, matrices }
 }
 
-// ---------------------------------------------------------------------------
-// 公开集：LoCoMo（可选。网络不通/格式变化 → 返回 skipped，不抛）
-// ---------------------------------------------------------------------------
-
 export const LOCOMO_URL = 'https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json'
 
 /** LoCoMo 问题类别（5 = adversarial，无真实答案，直接跳过）。 */
@@ -649,9 +582,7 @@ function parseSessionDate(text) {
 }
 
 /**
- * 载入 LoCoMo：优先本地缓存（tools/eval/out/public/），没有就下载。
- * 取一个 conversation 的对话轮次当记忆库、问题当查询、evidence dia_id 当标注。
- * 这是**单会话检索**的近似任务，不是 LoCoMo 官方 QA 评分（报告里会写明）。
+ * 载入 LoCoMo：优先本地缓存，没有就下载；单会话检索的近似任务，不是官方 QA 评分。
  */
 export async function loadLocomo(options = {}) {
   const opts = {
@@ -755,10 +686,6 @@ export async function loadLocomo(options = {}) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 报告
-// ---------------------------------------------------------------------------
-
 /** git 快照（只读，不 commit）。 */
 function gitSnapshot() {
   try {
@@ -784,12 +711,11 @@ export function makeReport(parts) {
 
 const METRIC_HEADERS = ['配置', 'S', 'M', 'D', 'F', 'recall@5', 'MRR@5', 'nDCG@5', 'purity', '噪声条/查询', '空槽/查询', '返回条数']
 
-/** 取某个词法通道的矩阵；不存在返回 null。 */
 export function matrixOf(matrix, mode) {
   return matrix?.matrices?.[mode] ?? null
 }
 
-/** 词法通道的展示名（报告里要一眼看出跑的是哪条路径）。 */
+/** 词法通道的展示名。 */
 const MODE_LABELS = {
   classic: '经典词法（0.35 路径：lexicalScore + 自适应阈值）',
   fusion: 'BM25+RRF（工作树 0.40-P0，WIP 未 merge）',
@@ -833,7 +759,7 @@ function findRow(matrix, label) {
   return matrix.configs.find((row) => row.config.label === label)
 }
 
-/** 同一配置在 classic / fusion 两条词法路径上的对照（只比 recall/nDCG/purity）。 */
+/** 同一配置在 classic / fusion 两条词法路径上的对照。 */
 function lexicalComparisonRows(matrix) {
   const [first, second] = matrix.lexicalModes
   if (first === undefined || second === undefined) return []
@@ -867,7 +793,7 @@ function perTypeComparisonRows(matrix, label) {
   })
 }
 
-/** 生成 Markdown 报告（docs/benchmark.md 的数字就从这里抄）。 */
+/** 生成 Markdown 报告。 */
 export function buildMarkdown(report) {
   const { options, dataset, matrix, publicDataset } = report
   const [primaryMode, secondMode] = matrix.lexicalModes ?? ['classic']
@@ -1061,7 +987,7 @@ export function buildMarkdown(report) {
   return `${lines.join('\n')}\n`
 }
 
-/** 生成「同一份报告」的 JSON 版本（本来就是纯对象）。 */
+/** 生成同一份报告的 JSON 版本。 */
 export function buildJson(report) {
   return JSON.stringify(report, null, 2)
 }

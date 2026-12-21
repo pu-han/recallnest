@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildInductionPrompt, parseInductionProposals, runInduction, type InductionConfig, type InductionSaveInput } from '../src/induction.ts';
 const cfg = (patch: Partial<InductionConfig> = {}): InductionConfig => ({
-    enabled: true, model: '', intervalHours: 24, minEpisodes: 3, maxItems: 2, ...patch,
+    enabled: true, intervalHours: 24, minEpisodes: 3, maxItems: 2, ...patch,
 });
 const records = [
     { id: 'p-a1', episodeId: 'ep-a', kind: 'procedure', tags: ['部署', '发布'], content: '周五晚部署' },
@@ -25,7 +25,8 @@ test('归纳运行：重复 episode 聚类 → mock 模型流 → 候选带 indu
     const saves: InductionSaveInput[] = [];
     const audits: Array<{ outcome: string; reasonCode: string }> = [];
     const result = await runInduction({
-        cfg: cfg({ model: 'p/m' }), records, scope: 'global',
+        cfg: cfg(), records, scope: 'global',
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
         stream: (options) => {
             assert.match(options.messages[0]!.content[0]!.text, /模式 1/);
             return (async function* () {

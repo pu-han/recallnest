@@ -244,3 +244,30 @@ test('0.86.0：自适应预算 —— 小库最多补 3 条、门槛提高；大
     const deficitLarge = adaptiveExpansionBudget({ ...base, recordCount: 120, deficit: 3 });
     assert.ok(deficitLarge.limit > large.limit, '大库 deficit 时上限放宽（8→12）');
 });
+test('图增强：minRecords 按全库规模判断，局部桥接邻域小也能补召回', async () => {
+    const dir = tempDir('dsh-graph-min-records-');
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        cognitive: { arbiter: { enabled: false } },
+        retrieval: {
+            vector: { enabled: false },
+            graphExpansion: { enabled: true, minRecords: 4, seedCount: 6, limit: 6, minRelative: 0.02 },
+        },
+    });
+    try {
+        const a = await svc.save({ content: '用 pm2 管理 /srv/app 服务', scope: 'global', kind: 'note' });
+        const b = await svc.save({ content: '/srv/app 的 nginx 配置在 /etc/nginx/sites-enabled', scope: 'global', kind: 'note' });
+        for (let i = 0; i < 4; i += 1)
+            await svc.save({ content: `无关记录 ${i}：周末去公园`, scope: 'global', kind: 'note' });
+        const hits = await svc.search({ text: 'pm2', topK: 5 });
+        assert.ok(hits.some((hit) => hit.record.id === a.id), '字面命中必须召回');
+        const bridged = hits.find((hit) => hit.record.id === b.id);
+        assert.ok(bridged, '全库达到 minRecords 时，局部两节点桥接也应触发图增强');
+        assert.equal(bridged.graphExpanded, true);
+    }
+    finally {
+        try { svc.flushSync(); } catch (error) { noteError("source/memory-local/test/graph-expansion.test.ts", error); }
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

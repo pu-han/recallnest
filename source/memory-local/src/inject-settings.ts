@@ -60,7 +60,6 @@ export interface GraphSettings {
 }
 export interface ExtractSettings {
     enabled: boolean;
-    model: string;
     scope: 'project' | 'global';
     maxItems: number;
     minChars: number;
@@ -68,21 +67,18 @@ export interface ExtractSettings {
 }
 export interface InductionSettings {
     enabled: boolean;
-    model: string;
     intervalHours: number;
     minEpisodes: number;
     maxItems: number;
 }
 export interface ReplaySettings {
     enabled: boolean;
-    model: string;
     intervalHours: number;
     maxItems: number;
     batchSize: number;
 }
 export interface SelfTuneSettings {
     enabled: boolean;
-    model: string;
     intervalHours: number;
     maxChanges: number;
 }
@@ -106,10 +102,10 @@ export interface InjectSettings {
 export const DEFAULT_STATE_TTL_MS = 7 * 86400000;
 export const defaultInjectSettings: InjectSettings = {
     graph: { enabled: true, weight: 0.8 },
-    extract: { enabled: false, model: '', scope: 'project', maxItems: 3, minChars: 300, maxPerDay: 20 },
-    selfTune: { enabled: false, model: '', intervalHours: 24, maxChanges: 5 },
-    replay: { enabled: false, model: '', intervalHours: 24, maxItems: 3, batchSize: 8 },
-    induction: { enabled: false, model: '', intervalHours: 24, minEpisodes: 3, maxItems: 2 },
+    extract: { enabled: false, scope: 'project', maxItems: 3, minChars: 300, maxPerDay: 20 },
+    selfTune: { enabled: false, intervalHours: 24, maxChanges: 5 },
+    replay: { enabled: false, intervalHours: 24, maxItems: 3, batchSize: 8 },
+    induction: { enabled: false, intervalHours: 24, minEpisodes: 3, maxItems: 2 },
     recall: { enabled: true, topK: 5, tokenBudget: 500 },
     digest: { enabled: true, topK: 8, tokenBudget: 800, hintBudget: 160, hintMaxItems: 6 },
     impression: { enabled: true, chars: 120, dynamic: true },
@@ -242,7 +238,6 @@ export function normalizeInjectSettings(raw: unknown, base: InjectSettings = def
         sidebar: { enabled: bool(sidebar.enabled, base.sidebar.enabled) },
         extract: {
             enabled: bool(extract.enabled, base.extract.enabled),
-            model: typeof extract.model === 'string' ? extract.model.trim().slice(0, 200) : base.extract.model,
             scope: extract.scope === 'global' || (extract.scope === undefined && base.extract.scope === 'global') ? 'global' : 'project',
             maxItems: clampInt(extract.maxItems, 1, 10, base.extract.maxItems),
             minChars: clampInt(extract.minChars, 100, 5000, base.extract.minChars),
@@ -250,20 +245,17 @@ export function normalizeInjectSettings(raw: unknown, base: InjectSettings = def
         },
         selfTune: {
             enabled: bool(selfTune.enabled, base.selfTune.enabled),
-            model: typeof selfTune.model === 'string' ? selfTune.model.trim().slice(0, 200) : base.selfTune.model,
             intervalHours: clampInt(selfTune.intervalHours, 1, 168, base.selfTune.intervalHours),
             maxChanges: clampInt(selfTune.maxChanges, 1, 10, base.selfTune.maxChanges),
         },
         replay: {
             enabled: bool(replay.enabled, base.replay.enabled),
-            model: typeof replay.model === 'string' ? replay.model.trim().slice(0, 200) : base.replay.model,
             intervalHours: clampInt(replay.intervalHours, 1, 168, base.replay.intervalHours),
             maxItems: clampInt(replay.maxItems, 1, 10, base.replay.maxItems),
             batchSize: clampInt(replay.batchSize, 2, 30, base.replay.batchSize),
         },
         induction: {
             enabled: bool(induction.enabled, base.induction.enabled),
-            model: typeof induction.model === 'string' ? induction.model.trim().slice(0, 200) : base.induction.model,
             intervalHours: clampInt(induction.intervalHours, 1, 168, base.induction.intervalHours),
             minEpisodes: clampInt(induction.minEpisodes, 2, 10, base.induction.minEpisodes),
             maxItems: clampInt(induction.maxItems, 1, 5, base.induction.maxItems),

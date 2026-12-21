@@ -2,7 +2,6 @@ import { findRepeatedPatterns, type AbstractionPattern, type AbstractionRecord }
 const INDUCTION_KINDS = new Set(['rule', 'procedure', 'fact', 'decision', 'preference', 'note']);
 export interface InductionConfig {
     enabled: boolean;
-    model: string;
     intervalHours: number;
     minEpisodes: number;
     maxItems: number;
@@ -179,22 +178,11 @@ export async function runInduction(deps: InductionRunDeps): Promise<{
         return skip('no_pattern');
     if (typeof deps.stream !== 'function' || typeof deps.save !== 'function')
         return skip('llm_unavailable');
-    let provider = '';
-    let model = '';
-    if (cfg.model !== '' && cfg.model !== 'default') {
-        const cut = cfg.model.indexOf('/');
-        if (cut <= 0 || cut >= cfg.model.length - 1)
-            return skip('bad_model');
-        provider = cfg.model.slice(0, cut).trim();
-        model = cfg.model.slice(cut + 1).trim();
-    }
-    else {
-        const selection = deps.defaultSelection?.();
-        if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string')
-            return skip('no_model');
-        provider = selection.provider;
-        model = selection.model;
-    }
+    const selection = deps.defaultSelection?.();
+    if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string')
+        return skip('no_model');
+    const provider = selection.provider;
+    const model = selection.model;
     const recordsById = new Map<string, AbstractionRecord>();
     for (const record of deps.records) {
         if (typeof record.id === 'string' && record.id !== '')

@@ -17,6 +17,8 @@ export interface GetSourceRecord {
     createdAt: number;
     updatedAt: number;
     expiredAt?: number;
+    validFrom?: number;
+    validUntil?: number;
     supersedes?: string;
     triggers?: string[];
     initial?: boolean;
@@ -1759,6 +1761,8 @@ export const GET_FIELDS = [
     'createdAt',
     'updatedAt',
     'expiresAt',
+    'validFrom',
+    'validUntil',
     'triggers',
     'supersedes',
     'initial',
@@ -1769,6 +1773,7 @@ export interface GetArgs {
     ids: string[];
     fields?: GetField[] | string;
     summaryChars?: number;
+    quality?: number;
     description?: string;
 }
 export type GetRecord = {
@@ -1846,6 +1851,14 @@ function pickGetFields(record: GetSourceRecord, fields: GetField[], summaryChars
                 if (record.expiredAt !== undefined)
                     out.expiresAt = record.expiredAt;
                 break;
+            case 'validFrom':
+                if (record.validFrom !== undefined)
+                    out.validFrom = record.validFrom;
+                break;
+            case 'validUntil':
+                if (record.validUntil !== undefined)
+                    out.validUntil = record.validUntil;
+                break;
             case 'triggers':
                 if (Array.isArray(record.triggers))
                     out.triggers = record.triggers;
@@ -1874,6 +1887,7 @@ export function memoryGetTool(opts: MemoryToolsOptions): ToolSpec<GetArgs, GetRe
                 description: `只取这些字段，省略=${DEFAULT_GET_FIELDS.join('+')}；可选：${GET_FIELDS.join(' / ')}（id 始终返回）`,
             },
             summaryChars: { type: 'number', description: `summary 字段的字数上限（默认 ${DEFAULT_SUMMARY_CHARS}，20~2000）` },
+            quality: { type: 'number', description: '本次取用的质量 1~4（1 几乎没用/记错，3 一般成功，4 非常有用）；影响该记忆的稳定性与效用，省略按 3 计。' },
             description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
         },
         async execute(args: GetArgs, exec?: unknown): Promise<GetResult> {
@@ -1891,7 +1905,10 @@ export function memoryGetTool(opts: MemoryToolsOptions): ToolSpec<GetArgs, GetRe
             const fields = resolveGetFields(args.fields);
             const chars = resolveSummaryChars(args.summaryChars);
             try {
-                const all = service.getByIds(ids, { trackUse: true });
+                const all = service.getByIds(ids, {
+                    trackUse: true,
+                    ...(typeof args.quality === 'number' && Number.isFinite(args.quality) ? { quality: args.quality } : {}),
+                });
                 const policy = visibilityPolicy(service, agent);
                 const decide = decisionMaker(service, agent);
                 const level = policy?.level ?? 'none';

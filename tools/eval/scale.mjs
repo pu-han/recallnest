@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * 规模/性能基准：合成 N 条记录写入临时 JSONL，用真实 LocalMemoryService 测载入、冷/热检索延迟与内存；
- * 另做 JSONL vs SQLite（node:sqlite 可用时）的载入/点查微基准，用于存储演进评估。
- * 纯本地、无网络；检索向量关闭。
+ * 规模/性能基准：合成记录写入临时 JSONL，测 LocalMemoryService 的载入、检索延迟与内存；
+ * 另做 JSONL vs SQLite（node:sqlite 可用时）的载入/点查微基准。纯本地、向量关闭。
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

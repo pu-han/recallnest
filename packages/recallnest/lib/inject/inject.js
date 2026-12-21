@@ -338,7 +338,16 @@ export class MemoryInjector {
         const expiredExcluded = retrieved.length - hits.length;
         if (this.workingSet !== undefined) {
             try {
+                const allowedScopes = input.scopes === undefined ? undefined : new Set(input.scopes);
+                const allowedKinds = input.kinds;
                 const pinned = (this.workingSet(sessionId) ?? []).filter((record) => {
+                    if (allowedScopes !== undefined && !allowedScopes.has(record.scope))
+                        return false;
+                    if (allowedKinds !== undefined) {
+                        const kinds = allowedKinds[record.scope];
+                        if (kinds !== undefined && !kinds.includes(record.kind))
+                            return false;
+                    }
                     if (record.expiredAt !== undefined && record.expiredAt < now)
                         return false;
                     if ((record                             ).tombstonedAt !== undefined)

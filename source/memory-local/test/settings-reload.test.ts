@@ -18,7 +18,7 @@ test('settings.json 外部修改后无需重启即可生效', () => {
         const next = svc.injectSettings();
         assert.equal(next.extract.enabled, true);
         assert.equal(next.extract.maxItems, 2);
-        assert.equal(next.extract.model, 'p/m');
+        assert.equal('model' in next.extract, false, '模型固定跟随宿主当前模型，旧配置字段被忽略');
         assert.equal(next.extract.minChars, 300, '未改字段保留默认值');
         assert.equal(svc.injectSettings().recall.enabled, true);
     }

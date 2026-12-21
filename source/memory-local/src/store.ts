@@ -1075,7 +1075,10 @@ export class MemoryStore {
                 }
             }
         }
-        catch (error) { noteError("source/memory-local/src/store.ts", error); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT')
+                noteError("source/memory-local/src/store.ts", error);
+        }
     }
     private saveScopeIndex(): void {
         this.scopeIndexDirty = false;

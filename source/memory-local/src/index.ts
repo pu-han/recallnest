@@ -39,7 +39,7 @@ import { inferMemoryType, parseMemoryType, typeIntentBoost, type MemoryType } fr
 import { planDailySummaries, planTopicSummaries, type HierarchyRecord } from './cognitive/hierarchy.ts';
 import { initialStrength, updateAfterUse } from './retrieval/retention.ts';
 import { temporalBoost } from './cognitive/temporal.ts';
-import { assessContradiction } from './cognitive/contradiction.ts';
+import { alignedDetailConflict, assessContradiction, type AlignedDetailConflict } from './cognitive/contradiction.ts';
 import { applyConsolidationPlan, clusterRecords, planConsolidation } from './cognitive/consolidate.ts';
 import { MemoryLedger } from './ledger.ts';
 import { computeHealth, type HealthReport } from './cognitive/health.ts';
@@ -786,8 +786,6 @@ export function resolveConfig(config: MemoryLocalConfig = {}): ResolvedConfig {
         },
         llm: {
             enabled: config.retrieval?.llm?.enabled ?? false,
-            provider: config.retrieval?.llm?.provider ?? '',
-            model: config.retrieval?.llm?.model ?? '',
             timeoutMs: config.retrieval?.llm?.timeoutMs ?? 1500,
             dailyBudgetTokens: config.retrieval?.llm?.dailyBudgetTokens ?? 200000,
             weight: config.retrieval?.llm?.weight ?? 0.6,
@@ -1061,6 +1059,9 @@ const VISIBILITY_APPROVAL_TTL_MS = 5 * 60000;
 const VISIBILITY_APPROVAL_MAX_ITEMS = 20;
 const ARCHIVE_RECONCILE_INTERVAL_MS = 5000;
 export const DEFAULT_VISIBILITY_LEVEL: VisibilityLevel = 'normal';
+function isCandidateRecord(record: MemoryRecord): boolean {
+    return (record as MemoryRecord & { candidate?: unknown }).candidate === true;
+}
 export class LocalMemoryService implements MemoryServiceApi {
     linkMemories(input: { from: string; to: string; relation: LinkRelation; note?: string }): { link: MemoryLink; created: boolean } {
         const from = this.findById(input.from);
@@ -1428,6 +1429,7 @@ export class LocalMemoryService implements MemoryServiceApi {
     private rerankBudget: DailyBudget;
     private rerankCache = new RerankCache();
     private llmInvoke: LlmInvoke | null = null;
+    private llmModelLabel: () => string = () => 'current';
     private rerankFetch: typeof fetch | undefined;
     private defaultWriteScope: 'session' | 'project' | 'global' = 'session';
     private projectScope: MemoryScope | undefined;
@@ -3277,6 +3279,9 @@ export class LocalMemoryService implements MemoryServiceApi {
     setLlmInvoke(invoke: LlmInvoke | null): void {
         this.llmInvoke = invoke;
     }
+    setLlmModelLabel(label: () => string): void {
+        this.llmModelLabel = label;
+    }
     setRerankFetch(fetchImpl: typeof fetch | undefined): void {
         this.rerankFetch = fetchImpl;
     }
@@ -4880,14 +4885,32 @@ export class LocalMemoryService implements MemoryServiceApi {
                 }
             }
             if (this.cfg.cognitive.conflictEnabled) {
-                const detailConflict = hits.find((hit) => hasCriticalDetailConflict(record.content, hit.record.content));
+                let fallback: {
+                    record: MemoryRecord;
+                    signals: AlignedDetailConflict;
+                    similarity: number;
+                } | undefined;
+                let detailConflict: {
+                    record: MemoryRecord;
+                    signals: AlignedDetailConflict;
+                    similarity: number;
+                } | undefined;
+                for (const hit of hits) {
+                    const signals = alignedDetailConflict(record.content, hit.record.content);
+                    if (!signals.conflicted)
+                        continue;
+                    if (signals.numeric || signals.path) {
+                        detailConflict = { record: hit.record, signals, similarity: hit.similarity };
+                        break;
+                    }
+                    fallback ??= { record: hit.record, signals, similarity: hit.similarity };
+                }
+                detailConflict ??= fallback;
                 if (detailConflict !== undefined) {
                     const contradiction = assessContradiction(record.content, detailConflict.record.content, {
                         similarity: detailConflict.similarity,
                     });
-                    const decisive = contradiction.comparison.numericDiffs.length > 0
-                        || contradiction.comparison.pathsMissing.length > 0
-                        || contradiction.comparison.pathsExtra.length > 0;
+                    const decisive = detailConflict.signals.numeric || detailConflict.signals.path;
                     if (decisive) {
                         try {
                             const resolveOptions = resolveOptionsForPolicy(this.cfg.cognitive.conflictInvalidation);
@@ -5278,6 +5301,7 @@ export class LocalMemoryService implements MemoryServiceApi {
         let graphWeight = graphSettings.weight;
         if (this.cfg.graphExpansion.enabled && graphSettings.enabled) {
             graphWeight = graphSettings.weight * graphWeightFactor(profile);
+            const graphPoolSize = stores.reduce((sum, { store }) => sum + store.records.size, 0);
             // 图扩展只看「命中候选 + 显式关联邻居 + 标签邻居」，避免每次查询都全量建图。
             const graphSeedLimit = Math.max(1, this.cfg.graphExpansion.seedCount);
             const graphSeeds = new Set<string>(
@@ -5386,12 +5410,12 @@ export class LocalMemoryService implements MemoryServiceApi {
                     scope: rec.scope,
                 });
             }
-            if (eligible.length >= this.cfg.graphExpansion.minRecords) {
+            if (graphPoolSize >= this.cfg.graphExpansion.minRecords) {
                 const graph = buildAssociationGraph(eligible, { entitiesOf: (record) => this.graphEntitiesFor(record), extraEdges: this.links.edges() });
                 const communities = detectCommunities(graph);
                 const deficit = Math.max(0, topK - candidates.size);
                 const budget = adaptiveExpansionBudget({
-                    recordCount: eligible.length,
+                    recordCount: graphPoolSize,
                     minRecords: this.cfg.graphExpansion.minRecords,
                     deficit,
                     limit: this.cfg.graphExpansion.limit,
@@ -6076,7 +6100,7 @@ export class LocalMemoryService implements MemoryServiceApi {
         }
         else if (llmRerankActive && shaped.length >= 2) {
             const asCands = shaped.map((c) => ({ id: c.record.id, content: c.record.content, recallScore: finalScores.get(c.record.id)! }));
-            const cacheKey = RerankCache.key(query.text, shaped.map((c) => c.record.id), this.cfg.llm.model);
+            const cacheKey = RerankCache.key(query.text, shaped.map((c) => c.record.id), this.llmModelLabel());
             let outcome = this.rerankCache.get(cacheKey);
             if (!outcome) {
                 outcome = await rerank({
@@ -6817,7 +6841,7 @@ export class LocalMemoryService implements MemoryServiceApi {
         const out: MemoryRecord[] = [];
         for (const scopeStore of this.store.allScopes()) {
             for (const rec of scopeStore.records.values()) {
-                if ((rec as MemoryRecord & { candidate?: unknown }).candidate === true && !isTombstonedRecord(rec))
+                if (isCandidateRecord(rec) && !isTombstonedRecord(rec))
                     out.push(rec);
             }
         }
@@ -7085,6 +7109,8 @@ export class LocalMemoryService implements MemoryServiceApi {
         const retired = new Set<string>();
         for (const scopeStore of this.store.allScopes()) {
             for (const rec of scopeStore.records.values()) {
+                if (isCandidateRecord(rec))
+                    continue;
                 records.push(rec);
                 if (rec.supersedes !== undefined)
                     retired.add(rec.supersedes);
@@ -7150,7 +7176,9 @@ export class LocalMemoryService implements MemoryServiceApi {
             const active = report.signals.filter((signal) => signal.severity !== 'ok');
             if (active.length > 0) {
                 const conclusion = report.suggestions[0] ?? '节律自省未发现需要立即处理的问题';
-                const recent = this.store.allScopes().flatMap((scopeStore) => [...scopeStore.records.values()]);
+                const recent = this.store.allScopes()
+                    .flatMap((scopeStore) => [...scopeStore.records.values()])
+                    .filter((record) => !isCandidateRecord(record));
                 const seen = hasRecentCandidate(recent.map((record) => ({
                     kind: record.kind,
                     content: record.content,
@@ -7202,6 +7230,8 @@ export class LocalMemoryService implements MemoryServiceApi {
             }> = [];
             for (const scopeStore of this.store.allScopes()) {
                 for (const record of scopeStore.records.values()) {
+                    if (isCandidateRecord(record))
+                        continue;
                     records.push({ id: record.id, kind: record.kind, content: record.content, importance: record.importance, updatedAt: record.updatedAt });
                 }
             }
@@ -7256,7 +7286,8 @@ export class LocalMemoryService implements MemoryServiceApi {
         const records: MemoryRecord[] = [];
         for (const scopeStore of this.store.allScopes()) {
             for (const record of scopeStore.records.values())
-                records.push(record);
+                if (!isCandidateRecord(record))
+                    records.push(record);
         }
         const conflicts = this.listConflicts().length;
         let healthScore: number | undefined;
@@ -7290,6 +7321,8 @@ export class LocalMemoryService implements MemoryServiceApi {
         }> = [];
         for (const scopeStore of this.store.allScopes()) {
             for (const rec of scopeStore.records.values()) {
+                if (isCandidateRecord(rec))
+                    continue;
                 const cognitive = rec as {
                     conflictWith?: string[];
                     conflictConfidence?: number;
@@ -7377,7 +7410,10 @@ export class LocalMemoryService implements MemoryServiceApi {
                 catch (error) { noteError("source/memory-local/src/index.ts", error); }
             }
         }
-        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT')
+                noteError("source/memory-local/src/index.ts", error);
+        }
         return out.sort((a, b) => b.createdAt - a.createdAt);
     }
     pruneBackups(limit = 20): number {

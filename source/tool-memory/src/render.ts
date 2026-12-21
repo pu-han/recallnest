@@ -219,6 +219,16 @@ export function renderGetResult(value: GetResult, label: ScopeLabel): string {
             if (expires !== '')
                 meta.push(`过期 ${expires}`);
         }
+        if (fields.has('validFrom')) {
+            const validFrom = day(record.validFrom);
+            if (validFrom !== '')
+                meta.push(`生效 ${validFrom}`);
+        }
+        if (fields.has('validUntil')) {
+            const validUntil = day(record.validUntil);
+            if (validUntil !== '')
+                meta.push(`失效 ${validUntil}`);
+        }
         if (fields.has('triggers')) {
             const triggers = joinList(record.triggers);
             if (triggers !== '')

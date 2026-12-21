@@ -153,7 +153,6 @@ export function inverseTunePatch(changes                       )                
 }
                               
           
-                      
                            
       
                                       
@@ -193,22 +192,11 @@ export function inverseTunePatch(changes                       )                
 export async function runTune(deps             )                          {
     if (typeof deps.stream !== 'function')
         return { status: 'skipped', reasonCode: 'llm_unavailable' };
-    let provider = '';
-    let model = '';
-    if (deps.cfg.model !== '' && deps.cfg.model !== 'default') {
-        const cut = deps.cfg.model.indexOf('/');
-        if (cut <= 0 || cut >= deps.cfg.model.length - 1)
-            return { status: 'skipped', reasonCode: 'bad_model' };
-        provider = deps.cfg.model.slice(0, cut).trim();
-        model = deps.cfg.model.slice(cut + 1).trim();
-    }
-    else {
-        const selection = deps.defaultSelection?.();
-        if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string')
-            return { status: 'skipped', reasonCode: 'no_model' };
-        provider = selection.provider;
-        model = selection.model;
-    }
+    const selection = deps.defaultSelection?.();
+    if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string')
+        return { status: 'skipped', reasonCode: 'no_model' };
+    const provider = selection.provider;
+    const model = selection.model;
     try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 60000);

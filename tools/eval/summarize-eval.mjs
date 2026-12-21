@@ -1,15 +1,7 @@
 #!/usr/bin/env node
 /**
- * 召回摘要评测（0.81.0）—— 离线、确定性、零依赖。
- *
- * 对比两种「正文超预算」策略在 topK 注入里的信息保留率：
- *   - prefix：旧行为，直接截正文前 N 字；
- *   - digest：TextRank 摘要（summarize.ts），按查询相关性选句。
- *
- * 语料：每条记忆 = 3 句无关背景（在前）+ 1 句关键结论（在后，含查询关键词）。
- * 指标：关键句保留率（注入文本里是否出现关键结论）、平均输出字数。
- *
- * 用法：npm run eval:summarize
+ * 召回摘要评测：对比 prefix 截断与 TextRank digest 在 topK 注入里的关键句保留率与平均字数。
+ * 离线、确定性；退出码恒 0。
  */
 import { digestForRecall } from '../../source/memory-inject/src/summarize.ts'
 

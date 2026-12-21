@@ -1,20 +1,9 @@
 /**
- * 嵌入/ANN 基准工具的纯函数库（零依赖，node 内置模块）。
- *
- * 三个用途：
- *  1. 合成记忆集（可复现）：同一个 seed 得到同一批记录/查询/向量；
- *  2. 合成嵌入：把文本确定性地映射成向量（词袋 + 哈希随机投影 + L2 归一化），
- *     让"没装 llama-server"的机器也能跑出有意义的批量/缓存/ANN 基准；
- *  3. 统计与输出：P50/P95/P99、设备信息、Markdown 表。
+ * 嵌入/ANN 基准工具的纯函数库：可复现的合成记忆集/嵌入、统计、设备信息、Markdown 输出。
  */
 import { arch, cpus, platform, release, totalmem } from 'node:os'
 import { readFileSync } from 'node:fs'
 
-// ---------------------------------------------------------------------------
-// 随机数
-// ---------------------------------------------------------------------------
-
-/** mulberry32：小、快、可复现。 */
 export function mulberry32(seed) {
   let a = seed >>> 0
   return () => {
@@ -33,10 +22,6 @@ export function gaussian(rng) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v)
 }
 
-// ---------------------------------------------------------------------------
-// 合成文本 / 嵌入
-// ---------------------------------------------------------------------------
-
 /** 与 scoring.tokenize 同思路的简化分词：拉丁词 + CJK 单字 + CJK 双字。 */
 export function tokenizeForEmbedding(text) {
   const lower = text.toLowerCase()
@@ -50,7 +35,6 @@ export function tokenizeForEmbedding(text) {
   return tokens
 }
 
-/** FNV-1a 32 位哈希。 */
 export function hashToken(token) {
   let h = 0x811c9dc5
   for (let i = 0; i < token.length; i++) {
@@ -83,10 +67,6 @@ export function syntheticEmbed(text, dims) {
   return vector
 }
 
-// ---------------------------------------------------------------------------
-// 合成记忆集
-// ---------------------------------------------------------------------------
-
 const TOPIC_WORDS = [
   ['部署', 'release', '回滚', 'rollback', '灰度', 'canary', '流水线', 'pipeline'],
   ['数据库', 'database', '迁移', 'migration', '索引', 'index', '事务', 'transaction'],
@@ -109,10 +89,7 @@ const TEMPLATES = [
   (words, unique) => `踩坑 ${unique}：${words[0]} 的 ${words[2]} 与 ${words[1]} 互相影响，${words[3]} 需要确认。`,
 ]
 
-/**
- * 生成合成记忆集：count 条记录 + queryCount 条查询 + 对应的合成向量。
- * 记录按 topic 分簇（真实记忆库的语义分布），同簇向量相近。
- */
+/** 生成合成记忆集：记录按 topic 分簇，同簇向量相近。 */
 export function makeCorpus(count, opts = {}) {
   const dims = opts.dims ?? 256
   const seed = opts.seed ?? 42
@@ -146,13 +123,9 @@ export function makeCorpus(count, opts = {}) {
   return { records, queries, dims, seed }
 }
 
-// ---------------------------------------------------------------------------
-// 合成向量（ANN 基准专用）
-// ---------------------------------------------------------------------------
-
 /**
- * 生成聚簇合成向量：clusters 个中心 + 高斯噪声，模拟"真实语义空间里的
- * 记忆向量分布"（纯均匀随机在 128 维上 cosine 区分度太差，测不出召回）。
+ * 生成聚簇合成向量：clusters 个中心 + 高斯噪声，模拟真实语义空间里的记忆向量分布。
+ * 纯均匀随机在高维上 cosine 区分度太差，测不出召回。
  */
 export function makeClusteredVectors(count, dims, opts = {}) {
   const clusters = Math.max(2, opts.clusters ?? 48)
@@ -179,7 +152,7 @@ export function makeClusteredVectors(count, dims, opts = {}) {
   return items
 }
 
-/** 给查询向量加噪声（模拟"查询和记忆不完全相同"）。 */
+/** 给查询向量加噪声（模拟查询和记忆不完全相同）。 */
 export function noisedVector(vector, noise, rng) {
   const out = new Float32Array(vector.length)
   // 同 makeClusteredVectors：noise 是相对幅度，按 sqrt(dims) 缩放。
@@ -196,10 +169,6 @@ function normalizeInPlace(vector) {
   if (norm > 0) for (let i = 0; i < vector.length; i++) vector[i] /= norm
   return vector
 }
-
-// ---------------------------------------------------------------------------
-// 统计
-// ---------------------------------------------------------------------------
 
 export function percentile(sortedAsc, p) {
   if (sortedAsc.length === 0) return 0
@@ -226,10 +195,6 @@ export function round(value, digits = 2) {
   const factor = 10 ** digits
   return Math.round(value * factor) / factor
 }
-
-// ---------------------------------------------------------------------------
-// 设备信息
-// ---------------------------------------------------------------------------
 
 function readCpuModel() {
   // Android/Termux 的 /proc/cpuinfo 往往没有 model name（processor: 0 不算型号），
@@ -268,10 +233,6 @@ export function detectDevice() {
     measuredAt: new Date().toISOString(),
   }
 }
-
-// ---------------------------------------------------------------------------
-// 输出
-// ---------------------------------------------------------------------------
 
 export function markdownTable(headers, rows) {
   const escape = (value) => String(value).replaceAll('|', '\\|')

@@ -1,21 +1,8 @@
 /**
  * Publish @pu-han/recallnest to npm.
+ * 用法：node tools/publish-npm-packages.mjs --scope @pu-han [--version x.y.z] [--dry-run] [--token-file <file>] [--credential <name>] [--skip-checks]
  *
- *   node tools/publish-npm-packages.mjs --scope @pu-han [--version 0.5.0] [--dry-run]
- *        [--credential npm-agent-use]     # devcred 凭据名(默认 npm-agent-use)
- *        [--token-file <npmrc-or-token-file>]
- *        [--skip-checks]
- *
- * 发布的是**单包**产物 `packages/recallnest`(0.4.0 起一个包一条 entry —— 0.3.x 那套
- * core+panel 双包已被 build-npm-packages.mjs 淘汰,见 README「为什么是一个包」)。
- *
- * Token handling(绝不经过 argv 或对话):
- *   default      `devcred inject` 把 NPM_TOKEN 交给一个只写文件、不回显的 node 子进程,
- *                由它写成私有 .npmrc;发布后连临时目录一起删掉
- *   --token-file 用一个已有的 npmrc / 裸 token 文件
- *
- * 发布前默认先跑 `npm test` 与 `npm run verify`(--skip-checks 可跳过),再 `npm whoami`
- * 做一次鉴权预检 —— 任何一步失败都在"什么都没发出去"的状态下中止。
+ * token 绝不进 argv / stdout：默认经 devcred 注入到只写文件的子进程生成私有 .npmrc，发布后删除临时目录。
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -67,11 +54,7 @@ function devcredPath() {
   return first ?? 'devcred'
 }
 
-/**
- * 把 token 变成一份私有 .npmrc。**只写文件、不回显**:devcred 把 NPM_TOKEN 交给下面这个
- * node 包装脚本,它把值写进 <work>/token.txt;本进程再读该文件拼 .npmrc(整个过程没有任何
- * 一步把 token 写进 argv 或 stdout)。
- */
+/** 把 token 写成私有 .npmrc：只写文件、不回显，不经过 argv 或 stdout。 */
 function prepareNpmrc() {
   if (TOKEN_FILE) {
     const text = readFileSync(TOKEN_FILE, 'utf8')

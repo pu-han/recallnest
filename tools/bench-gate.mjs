@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * CI 性能门禁：跑一次小规模检索基准，只拦“灾难级”回归。
- * 阈值故意放宽，避免 CI 机器抖动导致误红；真正的性能优化对比看 bench:retrieval 输出。
+ * CI 性能门禁：小规模检索基准，只拦灾难级回归（阈值故意放宽，避免 CI 抖动误红）。
  */
 import { spawnSync } from 'node:child_process'
 
