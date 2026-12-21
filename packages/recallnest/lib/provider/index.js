@@ -193,6 +193,11 @@ function isInside(parent        , child        )          {
                                     
                                     
                                
+                       
+                              
+                                 
+                                   
+          
                      
                               
                           
@@ -401,6 +406,11 @@ function isInside(parent        , child        )          {
                      
                           
                                  
+      
+                  
+                         
+                            
+                              
       
                                
                           
@@ -880,6 +890,11 @@ export function resolveConfig(config                    = {})                 {
             mmr: config.retrieval?.mmr ?? true,
             mmrLambda: config.retrieval?.mmrLambda ?? 0.7,
             activationField: config.retrieval?.activationField ?? true,
+        },
+        dualProcess: {
+            enabled: config.retrieval?.dualProcess?.enabled ?? true,
+            minCoverage: Math.min(1, Math.max(0.5, config.retrieval?.dualProcess?.minCoverage ?? 0.9)),
+            minCandidates: Math.max(1, Math.floor(config.retrieval?.dualProcess?.minCandidates ?? 1)),
         },
         cognitive: {
             hierarchy: {
@@ -5167,7 +5182,7 @@ export class LocalMemoryService                             {
         }
         const primingOf = (id        )         => workingSetWeights.get(id) ?? 1;
         const queryIsGenericOnly = isGenericOnlyQuery(queryTokens);
-        const allowVector = !queryIsGenericOnly && internal.vector !== false && this.cfg.vector.enabled && this.cfg.vector.configured;
+        let allowVector = !queryIsGenericOnly && internal.vector !== false && this.cfg.vector.enabled && this.cfg.vector.configured;
         const includeSuperseded = internal.includeSuperseded === true;
         const includeExpired = internal.includeExpired === true;
         const includeDormant = internal.includeDormant === true || asOf !== undefined;
@@ -5215,6 +5230,7 @@ export class LocalMemoryService                             {
                                          
                               
                               
+                              
                                 
                                     
           
@@ -5252,9 +5268,17 @@ export class LocalMemoryService                             {
                     continue;
                 const calibrated = calibrateScore(lex, rec.scope);
                 const boosted = calibrated * boost * intentBoost(rec.kind, analysis.kindsPreferred);
-                candidates.set(rec.id, { record: rec, recallScore: boosted, lexScore: calibrated, isGlobal, vector: store.vectors.get(rec.id) ?? null });
+                candidates.set(rec.id, { record: rec, recallScore: boosted, lexScore: calibrated, lexRatio: lex, isGlobal, vector: store.vectors.get(rec.id) ?? null });
             }
         }
+        const fastLexical = [...candidates.values()].filter((c) => typeof c.lexRatio === 'number');
+        const fastTop = fastLexical.reduce((best, c) => Math.max(best, c.lexRatio ?? 0), 0);
+        const dualFast = shapingEnabled && this.cfg.dualProcess.enabled
+            && asOf === undefined
+            && fastLexical.length >= this.cfg.dualProcess.minCandidates
+            && fastTop >= this.cfg.dualProcess.minCoverage;
+        if (dualFast)
+            allowVector = false;
         const warmElapsed = this.embedServerWarmSince === null ? 0 : Date.now() - this.embedServerWarmSince;
         const vectorWarming = this.cfg.vector.enabled && this.cfg.vector.configured && this.cfg.vector.spawnConfigured
             && this.embedServer !== null && !this.embedServerReady && !this.embedServer.unavailable
@@ -6238,6 +6262,7 @@ export class LocalMemoryService                             {
         const hits              = shaped.map((c) => ({
             record: internal.touch === false ? c.record : touch(c.record),
             score: round4(finalScores.get(c.record.id) ?? c.score),
+            ...(dualFast ? { fastPath: true } : {}),
             ...(candidates.get(c.record.id)?.graphExpanded === true ? { graphExpanded: true } : {}),
             ...(activationBreakdowns.has(c.record.id) ? { activation: activationBreakdowns.get(c.record.id) } : {}),
         }));
