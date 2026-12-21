@@ -9,8 +9,10 @@ import { Buffer } from 'node:buffer';
 import { dirname, join } from 'node:path';
 import type { MemoryRecord, MemorySaveInput, MemoryScope } from 'dsh-memory';
 export type { MemoryRecord, MemorySaveInput, MemoryScope } from 'dsh-memory';
+export type VectorCompression = 'none' | 'int8';
 export interface ScopeStoreEvents {
     onWarn?(message: string): void;
+    vectorCompression?: VectorCompression;
 }
 function fileExists(file: string): boolean {
     try {
@@ -631,7 +633,7 @@ export class ScopeStore {
                 else {
                     this.vecDiskIds.add(id);
                 }
-                appendFileSync(this.vecFile, `${id}\t${encodeVec(vec)}\n`, 'utf8');
+                appendFileSync(this.vecFile, `${id}\t${encodeVec(vec, this.events.vectorCompression)}\n`, 'utf8');
                 this.vectorsDirty = false;
             }, this.events.onWarn);
         }
@@ -661,7 +663,7 @@ export class ScopeStore {
             lines.push(`#${this.vecIdentity}`);
         const merged = this.readSidecarEntries();
         for (const [id, v] of this.vectors)
-            merged.set(id, `${id}\t${encodeVec(v)}`);
+            merged.set(id, `${id}\t${encodeVec(v, this.events.vectorCompression)}`);
         for (const id of merged.keys()) {
             if (!this.records.has(id))
                 merged.delete(id);
@@ -755,7 +757,10 @@ export class ScopeStore {
                 const id = trimmed.slice(0, tab);
                 if (!this.records.has(id))
                     continue;
-                const vec = decodeVec(trimmed.slice(tab + 1));
+                const encoded = trimmed.slice(tab + 1);
+                if (this.events.vectorCompression === 'int8' && !encoded.startsWith('q1:'))
+                    this.vectorsDirty = true;
+                const vec = decodeVec(encoded);
                 if (!vec)
                     continue;
                 if (this.expectedDims !== null && vec.length !== this.expectedDims) {
@@ -856,11 +861,42 @@ export function preferredVersion(a: MemoryRecord, b: MemoryRecord): {
         return a.importance > b.importance ? { keepId: a.id, mergeId: b.id } : { keepId: b.id, mergeId: a.id };
     return a.id.localeCompare(b.id) <= 0 ? { keepId: a.id, mergeId: b.id } : { keepId: b.id, mergeId: a.id };
 }
-function encodeVec(vec: Float32Array): string {
+export function encodeVec(vec: Float32Array, compression: VectorCompression = 'none'): string {
+    if (compression === 'int8') {
+        const max = vec.reduce((value, item) => Math.max(value, Math.abs(item)), 0);
+        if (Number.isFinite(max)) {
+            const scale = max > 0 ? max / 127 : 0;
+            const int8 = new Int8Array(vec.length);
+            if (scale > 0) {
+                for (let i = 0; i < vec.length; i++) {
+                    const item = Number.isFinite(vec[i]!) ? vec[i]! : 0;
+                    int8[i] = Math.max(-127, Math.min(127, Math.round(item / scale)));
+                }
+            }
+            return `q1:${Buffer.from(int8.buffer, int8.byteOffset, int8.byteLength).toString('base64')}:${scale}`;
+        }
+    }
     return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength).toString('base64');
 }
-function decodeVec(text: string): Float32Array | null {
+export function decodeVec(text: string): Float32Array | null {
     try {
+        if (text.startsWith('q1:')) {
+            const body = text.slice(3);
+            const separator = body.lastIndexOf(':');
+            if (separator <= 0)
+                return null;
+            const scale = Number(body.slice(separator + 1));
+            if (!Number.isFinite(scale) || scale < 0)
+                return null;
+            const buf = Buffer.from(body.slice(0, separator), 'base64');
+            if (buf.length === 0)
+                return null;
+            const int8 = new Int8Array(buf.buffer, buf.byteOffset, buf.length);
+            const out = new Float32Array(buf.length);
+            for (let i = 0; i < int8.length; i++)
+                out[i] = int8[i]! * scale;
+            return out;
+        }
         const buf = Buffer.from(text, 'base64');
         if (buf.length === 0 || buf.length % 4 !== 0)
             return null;
@@ -876,6 +912,7 @@ export interface MemoryStoreEvents {
     encryptKey?: Buffer;
     encryptTags?: string[];
     encryptAll?: boolean;
+    vectorCompression?: VectorCompression;
 }
 export class MemoryStore {
     readonly root: string;

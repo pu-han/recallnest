@@ -8,7 +8,7 @@ import { PanelAuditLog } from './panel-audit.ts';
 import { resolveOptionsForPolicy } from './cognitive/conflict-policy.ts';
 import { WORKING_SET_PRIMING_BOOST, WorkingSetStore, workingSetActivation, type WorkingSetState } from './working-set.ts';
 import { loadOrCreateKey } from './security.ts';
-import { MemoryStore, newId, isDormantRecord, isTombstonedRecord, scopeFileName, type ScopeStore } from './store.ts';
+import { MemoryStore, decodeVec, encodeVec, newId, isDormantRecord, isTombstonedRecord, scopeFileName, type ScopeStore, type VectorCompression } from './store.ts';
 import { DocEmbedQueue } from './embed-queue.ts';
 import { canonicalWorkspacePath, defaultScopeDescription, isCustomScope, normalizeScopeInput, normalizeScopeKey, projectScopeIdentity, resolveCurrentScopes, scopeKind, scopeTier, writeScopeForDefault, } from './scope.ts';
 import { ScopeNames } from './scope-names.ts';
@@ -168,6 +168,7 @@ export interface MemoryLocalConfig {
             cache?: boolean;
             cacheDir?: string;
             keepAlive?: boolean;
+            compression?: VectorCompression;
             ann?: {
                 enabled?: boolean;
                 minSize?: number;
@@ -361,6 +362,7 @@ export interface ResolvedConfig {
         cache: boolean;
         cacheDir: string;
         keepAlive: boolean;
+        compression: VectorCompression;
         ann: {
             enabled: boolean;
             minSize: number;
@@ -761,6 +763,7 @@ export function resolveConfig(config: MemoryLocalConfig = {}): ResolvedConfig {
             modelSha256: v.modelSha256 ?? '',
             runtimeSha256: v.runtimeSha256,
             backfillBatchSize: v.backfillBatchSize ?? 8,
+            compression: v.compression === 'int8' ? 'int8' : 'none',
             cache: v.cache ?? true,
             cacheDir: v.cacheDir ?? join(storeDir, 'embed-cache'),
             keepAlive: v.keepAlive ?? true,
@@ -1567,6 +1570,7 @@ export class LocalMemoryService implements MemoryServiceApi {
             ...(encryptKey !== undefined ? { encryptKey } : {}),
             encryptTags: this.cfg.security.encryptTags,
             encryptAll: this.cfg.security.encryptAll,
+            vectorCompression: this.cfg.vector.compression,
         });
         this.ledger = new MemoryLedger(this.cfg.storeDir);
         const lock = acquireInstanceLock(this.cfg.storeDir);
@@ -3083,16 +3087,35 @@ export class LocalMemoryService implements MemoryServiceApi {
         if (!existsSync(file))
             return undefined;
         try {
-            const raw = JSON.parse(readFileSync(file, 'utf8')) as ReturnType<ReturnType<typeof HnswLiteIndex.fromJSON>['toJSON']>;
-            if (raw.dims !== this.cfg.vector.dims)
+            type AnnSnapshot = ReturnType<HnswLiteIndex['toJSON']>;
+            const parsed = JSON.parse(readFileSync(file, 'utf8')) as Omit<AnnSnapshot, 'vectors'> & {
+                vectors?: unknown;
+            };
+            if (parsed.dims !== this.cfg.vector.dims)
                 return undefined;
-            if (!Array.isArray(raw.ids) || raw.ids.length !== scopeStore.vectors.size)
+            if (!Array.isArray(parsed.ids) || parsed.ids.length !== scopeStore.vectors.size)
                 return undefined;
-            for (const id of raw.ids) {
+            for (const id of parsed.ids) {
                 if (!scopeStore.vectors.has(id))
                     return undefined;
             }
-            return HnswLiteIndex.fromJSON(raw, { dims: this.cfg.vector.dims });
+            if (!Array.isArray(parsed.vectors))
+                return undefined;
+            let vectors: number[][];
+            if (parsed.vectors.length > 0 && typeof parsed.vectors[0] === 'string') {
+                if (!parsed.vectors.every((item): item is string => typeof item === 'string'))
+                    return undefined;
+                vectors = parsed.vectors.map((item) => {
+                    const decoded = decodeVec(item);
+                    if (decoded === null)
+                        throw new Error('bad ANN vector snapshot');
+                    return [...decoded];
+                });
+            }
+            else {
+                vectors = parsed.vectors as number[][];
+            }
+            return HnswLiteIndex.fromJSON({ ...parsed, vectors } as AnnSnapshot, { dims: this.cfg.vector.dims });
         }
         catch (error) {
             noteError('source/memory-local/src/index.ts:ann-load', error);
@@ -3105,7 +3128,11 @@ export class LocalMemoryService implements MemoryServiceApi {
         try {
             const file = this.annFilePath(scope);
             const tmp = `${file}.tmp`;
-            writeFileSync(tmp, JSON.stringify(index.toJSON()), 'utf8');
+            const snapshot = index.toJSON();
+            writeFileSync(tmp, JSON.stringify({
+                ...snapshot,
+                vectors: snapshot.vectors.map((vector) => encodeVec(Float32Array.from(vector), this.cfg.vector.compression)),
+            }), 'utf8');
             renameSync(tmp, file);
         }
         catch (error) {

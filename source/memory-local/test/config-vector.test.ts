@@ -21,6 +21,18 @@ test('no vector configuration → vectors stay off and nothing is attempted', ()
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('向量压缩默认关闭，显式 int8 才开启', () => {
+    const dir = tempDir();
+    try {
+        const off = resolveConfig({ storeDir: join(dir, 'store') });
+        assert.equal(off.vector.compression, 'none');
+        const on = resolveConfig({ storeDir: join(dir, 'store2'), retrieval: { vector: { compression: 'int8' } } });
+        assert.equal(on.vector.compression, 'int8');
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 test('an explicit endpoint is enough to turn vectors on (cloud / self-hosted)', () => {
     const dir = tempDir();
     try {

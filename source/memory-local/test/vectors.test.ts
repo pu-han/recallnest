@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readdirSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, appendFileSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryStore } from '../src/store.ts';
@@ -77,4 +77,58 @@ test('base64 codec keeps float32 bit-exact', () => {
     for (let i = 0; i < 4; i++)
         assert.equal(back[i], orig[i], `component ${i} bit-exact`);
     reopened.close();
+});
+test('int8 压缩：写盘更小，重开后方向近似不变', () => {
+    const scope = 'project:t';
+    const vector = new Float32Array(Array.from({ length: 1024 }, (_, i) => Math.sin(i * 0.37) + Math.cos(i * 0.11) * 0.5));
+    const plainDir = mkdtempSync(join(tmpdir(), 'dsh-vec-plain-'));
+    const compressedDir = mkdtempSync(join(tmpdir(), 'dsh-vec-int8-'));
+    dirs.push(plainDir, compressedDir);
+    const save = (store: MemoryStore, content: string): string => store.save({
+        ...REC, scope, content,
+    }, { importance: 0.5, source: { origin: 'explicit' } }).record.id;
+    const plain = new MemoryStore(plainDir);
+    const plainId = save(plain, '未压缩向量');
+    plain.scope(scope).appendVector(plainId, vector);
+    plain.close();
+    const compressed = new MemoryStore(compressedDir, { vectorCompression: 'int8' });
+    const compressedId = save(compressed, '压缩向量');
+    compressed.scope(scope).appendVector(compressedId, vector);
+    compressed.close();
+    const vecFileOf = (dir: string): string => join(dir, 'projects', readdirSync(join(dir, 'projects')).find((name) => name.endsWith('.vec'))!);
+    const plainFile = vecFileOf(plainDir);
+    const compressedFile = vecFileOf(compressedDir);
+    assert.ok(statSync(compressedFile).size < statSync(plainFile).size * 0.5, 'int8 侧车明显更小');
+    assert.match(readFileSync(compressedFile, 'utf8'), /q1:/);
+    const reopened = new MemoryStore(compressedDir);
+    const back = reopened.scope(scope).vectors.get(compressedId)!;
+    assert.equal(back.length, vector.length);
+    let dot = 0;
+    let normA = 0;
+    let normB = 0;
+    for (let i = 0; i < vector.length; i++) {
+        dot += vector[i]! * back[i]!;
+        normA += vector[i]! * vector[i]!;
+        normB += back[i]! * back[i]!;
+    }
+    assert.ok(dot / Math.sqrt(normA * normB) > 0.999, 'int8 近似余弦应接近 1');
+    reopened.close();
+});
+test('int8 开启后，旧 float32 侧车在首次 flush 自动迁移', () => {
+    const scope = 'project:t';
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-vec-migrate-'));
+    dirs.push(dir);
+    const writer = new MemoryStore(dir);
+    const id = writer.save({ ...REC, scope, content: '旧向量' }, { importance: 0.5, source: { origin: 'explicit' } }).record.id;
+    writer.scope(scope).appendVector(id, new Float32Array([0.5, -0.25, 0.125, 0.75]));
+    writer.close();
+    const vecFile = join(dir, 'projects', readdirSync(join(dir, 'projects')).find((name) => name.endsWith('.vec'))!);
+    const before = readFileSync(vecFile, 'utf8');
+    assert.doesNotMatch(before, /q1:/);
+    const reader = new MemoryStore(dir, { vectorCompression: 'int8' });
+    reader.scope(scope);
+    reader.flush();
+    const migrated = readFileSync(vecFile, 'utf8');
+    assert.match(migrated, /q1:/, '首次 flush 应把旧 float32 侧车迁成 int8');
+    reader.close();
 });
