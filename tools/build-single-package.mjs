@@ -176,7 +176,7 @@ if (existsSync(skillsDir)) cpSync(skillsDir, join(OUT, 'skills'), { recursive: t
 writeJson(join(OUT, 'package.json'), {
   name: NAME,
   version: VERSION,
-  description: "DeepSeek Harness 记忆系统（单包单入口）：16 个工具 + 5 个随包技能；自研 MDK 内核（激活场/联想可塑性/惊奇门控/回放巩固/元认知）+ Episode→Event→Fact 事件图谱 + 重复经历归纳；4 路召回（BM25/向量/PPR 图/PRF）+ RRF；JSONL + 审计链 + 默认 PII 加密；Android/Termux、Linux、macOS、Windows。",
+  description: "DeepSeek Harness 记忆系统（单包单入口）：20 个工具 + 6 个随包技能；自研 MDK 内核（激活场/联想可塑性/惊奇门控/回放巩固/元认知）+ Episode→Event→Fact 事件图谱 + 重复经历归纳；4 路召回（BM25/向量/PPR 图/PRF）+ RRF；JSONL + 审计链 + 默认 PII 加密；Android/Termux、Linux、macOS、Windows。",
   icon: './icon.png',
   type: 'module',
   exports: {

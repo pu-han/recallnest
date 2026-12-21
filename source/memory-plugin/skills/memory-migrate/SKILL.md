@@ -7,7 +7,14 @@ description: 迁移记忆库或更换向量模型：导出、校验、重建向�
 ## 导出
 
 - 面板「记录 → 导入导出」（按 scope 导出 JSONL）。
+- Agent 侧：`memory_export` path=...；默认只导出当前可见、仍然有效的记忆（不含候选、墓碑、已被取代或过期的版本），写到的是明文 JSON。需要完整冷备（含向量与 ledger）仍应整目录复制。
 - 导出前 `memory_repair` mode=check，坏行先修再导。
+
+## 导入
+
+- Agent 侧：`memory_import` path=... 默认只预览；确认后用 `confirm: true` 再调用一次。
+- 导入只允许写入当前会话可写、且未被 memory_block 的作用域；被权限/屏蔽跳过的记录和不带明确 scope 的记录不会写入。
+- 面板「记录 → 导入导出」走 `/import`，会把 payload 原样交给 `importRecords`；Agent 导入多一层作用域写权限检查。
 
 ## 换模型重建向量
 
@@ -22,6 +29,7 @@ description: 迁移记忆库或更换向量模型：导出、校验、重建向�
 2. 新机解压到同路径，**保留 `.vec` 与 `ledger.jsonl`**。
 3. 若模型不同（dims 不一致），旧 `.vec` 会被整体作废并重建——这是预期行为，不会污染。
 4. 跑 `memory_repair` check + `doctor`，再对比迁移前后同一组查询的 top-5 是否一致。
+5. 跨设备搬可移植影像（只有可见有效记忆、不含向量/审计/作用域描述）用 `memory_export` → `memory_import`，导入后让向量服务重建；这不是整目录冷备。
 
 ## 回滚
 

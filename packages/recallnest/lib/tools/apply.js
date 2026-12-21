@@ -1,7 +1,7 @@
 import { noteError, scopeDisplayName, sessionShortId,               } from '../provider/kernel.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { memoryTools,                                                                                        } from './index.js';
-import { renderBlockResult, renderGetResult, renderHooksResult, renderListResult, renderScopesResult, renderSearchResult } from './render.js';
+import { renderBlockResult, renderEventsResult, renderExportResult, renderGetResult, renderHooksResult, renderImportResult, renderListResult, renderRestoreResult, renderScopesResult, renderSearchResult } from './render.js';
 export const name = 'dsh-tool-memory';
 export const inject = ['tools', 'memory'];
                                    
@@ -281,6 +281,10 @@ export function apply(ctx     , config                   = {}) {
         const data = value                                     ;
         return `${data.pinned === false ? '已取消钉住' : '已钉住'} ${data.id ?? ''}`;
     });
+    register(tools.memory_events, (value) => renderEventsResult(value));
+    register(tools.memory_restore, (value) => renderRestoreResult(value));
+    register(tools.memory_export, (value) => renderExportResult(value));
+    register(tools.memory_import, (value) => renderImportResult(value));
     register(tools.memory_diff, (value) => {
         const data = value                                                                                                                                                                                                                  ;
         const versions = data.versions ?? [];

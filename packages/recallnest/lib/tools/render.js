@@ -1,4 +1,4 @@
-                                                                                                                                                                             
+                                                                                                                                                                                                                                      
 import { scopeDisplayName } from '../provider/kernel.js';
                                                    
                             
@@ -9,6 +9,25 @@ export const DEDUPE_NOTE = '本次请求部分记忆摘要因上下文去重机�
 export const shortId = (id        )         => id.slice(0, 8);
 const day = (value         )         => typeof value === 'number' && Number.isFinite(value) ? new Date(value).toISOString().slice(0, 10) : '';
 const joinList = (value         )         => Array.isArray(value) ? value.map(String).filter((v) => v !== '').join(', ') : '';
+function explainLine(hit                                 )         {
+    const explain = hit.explain;
+    if (explain === undefined)
+        return '';
+    const parts           = [];
+    if (explain.fastPath === true)
+        parts.push('双过程快通道（跳过语义向量检索）');
+    if (explain.graphExpanded === true)
+        parts.push('图/时序补召回');
+    const activation = explain.activation;
+    if (activation !== undefined) {
+        const n = (key        )         => {
+            const value = activation[key];
+            return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '?';
+        };
+        parts.push(`激活分解 score=${n('score')} 相关=${n('relevance')} 保持=${n('retention')} 效用=${n('utility')} 重要=${n('importance')} 置信=${n('confidence')} 联想=${n('association')} 情境=${n('contextBoost')}`);
+    }
+    return parts.join('；');
+}
 export function renderWithheldNote(withheld                          )         {
     if (withheld === undefined || withheld.count <= 0)
         return '';
@@ -72,7 +91,8 @@ export function renderSearchResult(value              , label            )      
         }
         const tags = joinList(hit.tags);
         const meta = `${label(hit.scope)}/${hit.kind}${tags === '' ? '' : ` · ${tags}`}${hit.graphExpanded === true ? ' · 联想' : ''}`;
-        shown.push(`[${hit.score.toFixed(3)}] ${shortId(hit.id)} (${meta}) ${hit.summary}`);
+        const explanation = explainLine(hit);
+        shown.push(`[${hit.score.toFixed(3)}] ${shortId(hit.id)} (${meta}) ${hit.summary}${explanation === '' ? '' : `\n  说明：${explanation}`}`);
     }
     const body = [shown.join('\n'), bare.join('\n')].filter((part) => part !== '').join('\n\n');
     const coverageNote = value.coverage?.covered === false && value.coverage.hint !== undefined ? value.coverage.hint : '';
@@ -184,6 +204,53 @@ export function renderScopesResult(value                  , label            )  
     }).join('\n');
     const tail = value.omitted > 0 ? `\n…另有 ${value.omitted} 个作用域未列出，可调整 limit。` : '';
     return `作用域目录（共 ${value.total} 个）：\n${body}${tail}`;
+}
+export function renderEventsResult(value              )         {
+    const stamp = (value                    )         => typeof value === 'number' && Number.isFinite(value)
+        ? new Date(value).toISOString().replace('T', ' ').slice(0, 16)
+        : '?';
+    const head = value.action === 'graph'
+        ? `事件图：显示 ${value.facts.length} 条（可见 ${value.visibleFacts} / 候选 ${value.totalFacts}），${value.episodes?.length ?? 0} 个情景，${value.causalEdges?.length ?? 0} 条因果边`
+        : `事件时间线：显示 ${value.facts.length} 条（可见 ${value.visibleFacts} / 候选 ${value.totalFacts}）`;
+    if (value.facts.length === 0)
+        return `${head}。`;
+    const lines = value.facts.map((fact) => {
+        const at = fact.eventAt ?? fact.validFrom ?? fact.recordedAt;
+        const episode = fact.episodeId !== undefined ? ` · ep=${fact.episodeId}` : '';
+        const causes = fact.causes.length > 0 ? ` · causes=${fact.causes.map((id) => shortId(id)).join(',')}` : '';
+        return `- ${stamp(at)} ${shortId(fact.id)} [${fact.kind}] ${fact.content.replace(/\s+/g, ' ').slice(0, 180)}${episode}${causes}`;
+    });
+    const tail = value.truncated === true ? '（结果已截断；可缩小范围或调大 limit）' : '';
+    return [head, ...lines, ...(tail === '' ? [] : [tail])].join('\n');
+}
+export function renderRestoreResult(value               )         {
+    const label = value.mode === 'forgotten' ? '恢复被遗忘记录' : '撤销自动失效';
+    if (value.restored)
+        return `已${label}：${value.id}`;
+    const reason = value.reason === 'not-found'
+        ? '找不到记录'
+        : value.reason === 'not-tombstoned'
+            ? '记录没有被软删'
+            : value.reason === 'not-invalidated'
+                ? '记录当前没有自动失效或冲突标记'
+                : value.reason === 'expired'
+                    ? '已过墓碑保留期（需要 force=true）'
+                    : value.reason === 'superseded'
+                        ? '已被新版修正（需要 force=true 或先处理新版）'
+                        : value.reason ?? '未知原因';
+    return `未能${label} ${value.id}：${reason}`;
+}
+export function renderExportResult(value              )         {
+    const scopes = value.scopes.length > 0 ? value.scopes.join(', ') : '无';
+    const withheld = value.withheld > 0 ? `；${value.withheld} 条不在可见范围或已被过滤` : '';
+    return `已导出 ${value.records} 条记忆（${scopes}）到 ${value.path}，${value.bytes} 字节${withheld}。`;
+}
+export function renderImportResult(value              )         {
+    const tail = `共 ${value.total} 条；被权限/屏蔽跳过 ${value.blocked} 条${value.blockedScopes.length > 0 ? `（${value.blockedScopes.join(', ')}）` : ''}，无效 ${value.invalid} 条`;
+    if (value.dryRun)
+        return `导入预览：计划导入 ${value.planned} 条；${tail}。确认后带 confirm=true 再调用一次。`;
+    const errors = value.errors !== undefined && value.errors.length > 0 ? `\n错误：${value.errors.join('；')}` : '';
+    return `导入完成：导入 ${value.imported ?? 0}，跳过重复 ${value.skipped ?? 0}，拒绝 ${value.rejected ?? 0}；${tail}。${errors}`;
 }
 export function renderGetResult(value           , label            )         {
     const fields = new Set          (value.fields);

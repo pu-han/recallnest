@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { memoryTools } from '../src/index.ts';
 test('apply registers every memoryTools entry (including memory_get)', () => {
     const names = Object.keys(memoryTools({ getService: () => undefined }));
-    assert.deepEqual(names.sort(), ['memory_block', 'memory_core', 'memory_diff', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_insight', 'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline']);
+    assert.deepEqual(names.sort(), ['memory_block', 'memory_core', 'memory_diff', 'memory_events', 'memory_export', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_import', 'memory_insight', 'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_restore', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline']);
     const here = dirname(fileURLToPath(import.meta.url));
     const apply = readFileSync(join(here, '..', 'src', 'apply.ts'), 'utf8');
     for (const name of names) {

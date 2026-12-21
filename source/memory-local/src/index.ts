@@ -6450,6 +6450,35 @@ export class LocalMemoryService implements MemoryServiceApi {
         }
         return { restored: result.ok, ...(result.reason !== undefined ? { reason: result.reason } : {}) };
     }
+    restoreValidity(id: string): {
+        restored: boolean;
+        reason?: string;
+    } {
+        const located = this.store.scopeOf(id);
+        if (located === undefined)
+            return { restored: false, reason: 'not-found' };
+        const record = located.record as MemoryRecord & {
+            validUntil?: number;
+            conflictWith?: string[];
+            conflictConfidence?: number;
+            dormantAt?: number;
+            restoredAt?: number;
+        };
+        const hasValidity = typeof record.validUntil === 'number';
+        const hasConflict = Array.isArray(record.conflictWith) && record.conflictWith.length > 0;
+        if (!hasValidity && !hasConflict)
+            return { restored: false, reason: 'not-invalidated' };
+        const next = { ...record };
+        delete next.validUntil;
+        delete next.conflictWith;
+        delete next.conflictConfidence;
+        delete next.dormantAt;
+        next.restoredAt = Date.now();
+        located.store.insert(next);
+        this.ledger.append('restore', id, located.store.scope);
+        this.store.scheduleFlush();
+        return { restored: true };
+    }
     private analysisRepoInstance: AnalysisRepository | null = null;
     private analysisTask: AnalysisTask | null = null;
     private analysisPauseRequested = false;

@@ -1,7 +1,7 @@
 import { noteError, scopeDisplayName, sessionShortId, type ScopeKey } from '../../memory-local/src/kernel.ts';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { memoryTools, type ContextDedupView, type MemoryToolService, type MemoryToolsOptions, type ToolSpec, } from './index.ts';
-import { renderBlockResult, renderGetResult, renderHooksResult, renderListResult, renderScopesResult, renderSearchResult } from './render.ts';
+import { renderBlockResult, renderEventsResult, renderExportResult, renderGetResult, renderHooksResult, renderImportResult, renderListResult, renderRestoreResult, renderScopesResult, renderSearchResult } from './render.ts';
 export const name = 'dsh-tool-memory';
 export const inject = ['tools', 'memory'];
 export interface ToolMemoryConfig {
@@ -281,6 +281,10 @@ export function apply(ctx: any, config: ToolMemoryConfig = {}) {
         const data = value as { id?: string; pinned?: boolean };
         return `${data.pinned === false ? '已取消钉住' : '已钉住'} ${data.id ?? ''}`;
     });
+    register(tools.memory_events, (value) => renderEventsResult(value));
+    register(tools.memory_restore, (value) => renderRestoreResult(value));
+    register(tools.memory_export, (value) => renderExportResult(value));
+    register(tools.memory_import, (value) => renderImportResult(value));
     register(tools.memory_diff, (value) => {
         const data = value as { chain?: string[]; versions?: Array<{ id?: string; at?: number; kind?: string; importance?: number; tags?: string[]; content?: string }>; diffs?: Array<{ from?: string; to?: string; changed?: string[] }> };
         const versions = data.versions ?? [];

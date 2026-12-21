@@ -112,7 +112,7 @@ test('memory_block：旧 provider 没有 requestBlock 时明确提示升级', as
 test('memoryTools 注册 7 个工具，含 memory_block', () => {
     const { service } = fakeService();
     assert.deepEqual(Object.keys(memoryTools({ getService: () => service })).sort(), [
-        'memory_block', 'memory_core', 'memory_diff', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_insight', 'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline',
+        'memory_block', 'memory_core', 'memory_diff', 'memory_events', 'memory_export', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_import', 'memory_insight', 'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_restore', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline',
     ]);
 });
 test('renderBlockResult：屏蔽 / 解除 / 清单三种结局都有可读文案', () => {

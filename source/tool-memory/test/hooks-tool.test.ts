@@ -262,7 +262,7 @@ test('memory_hooks:provider 不支持时给升级提示，不静默失败', asyn
 test('memoryTools:七个工具都在，含 memory_hooks', () => {
     const names = Object.keys(memoryTools({ getService: () => undefined })).sort();
     assert.deepEqual(names, [
-        'memory_block', 'memory_core', 'memory_diff', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_insight',
-        'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline',
+        'memory_block', 'memory_core', 'memory_diff', 'memory_events', 'memory_export', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_import', 'memory_insight',
+        'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_restore', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline',
     ]);
 });

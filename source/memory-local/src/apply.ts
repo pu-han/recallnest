@@ -224,6 +224,9 @@ export class CordisMemoryService extends Service {
     }): ReturnType<LocalMemoryService['restoreRecord']> {
         return this.impl.restoreRecord(id, opts ?? {});
     }
+    restoreValidity(id: string): ReturnType<LocalMemoryService['restoreValidity']> {
+        return this.impl.restoreValidity(id);
+    }
     consolidateNow(): ReturnType<LocalMemoryService['consolidateNow']> {
         return this.impl.consolidateNow();
     }

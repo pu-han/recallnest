@@ -84,8 +84,8 @@ try {
 
   const toolsModule = await import(new URL(`file://${join(dir, 'lib', 'tools', 'index.js')}`))
   const names = Object.keys(toolsModule.memoryTools({ getService: () => ({}) })).sort()
-  if (names.length === 16) ok('工具注册', names.join(','))
-  else bad('工具数量', `期望 16 个，实际 ${names.length}：${names.join(',')}`)
+  if (names.length === 20) ok('工具注册', names.join(','))
+  else bad('工具数量', `期望 20 个，实际 ${names.length}：${names.join(',')}`)
 
   const client = readFileSync(join(dir, 'lib', 'client.js'), 'utf8')
   const declared = client.match(/__ModuleLoader__\.load\(\{\s*id:\s*'([^']+)'/)

@@ -14,6 +14,8 @@ description: 排查记忆系统为什么没召回、为什么注入了某条、�
 - 失效：是否被自动冲突裁决写入了 `validUntil`（用 `memory_get` 的 fields 取 `validFrom`/`validUntil`，或看面板「审计」的冲突裁决）。互补记录不应互相失效。
 - 候选：被自动抽取的 `candidate:true` 记录默认不检索，需在面板「记录 → 待确认」批准。
 - 检索模式：调用 `memory_search` 后看返回是否只有关键词命中；如果语义通道没参与，通常是向量服务未就绪。
+- 检索解释：`memory_search` 带 `explain=true`，看是否走双过程快通道、是否图/时序补召回，以及激活场分解（相关/保持/效用/重要/置信/contextBoost）。
+- 时序与事件：`memory_events` action=timeline 按时间查事件，action=graph 看 episode 与因果边；只返回当前会话可读且未被 memory_block 的记录。
 - 词法：中文单字、功能词查询会被词法通道拒掉，换实义词再试。
 
 ## 2. 为什么注入了这条
@@ -37,3 +39,9 @@ description: 排查记忆系统为什么没召回、为什么注入了某条、�
 ## 4. 结构问题
 
 `memory_repair` mode=check 巡检；发现坏行再 mode=fix（会隔离到 `.bad-时间戳`）。
+
+## 5. 恢复
+
+- 被自动冲突裁决写入 `validUntil`：确认是误判后 `memory_restore` mode=validity id=...（同时清除冲突标记）。
+- 被 `memory_forget` 或容量淘汰软删：`memory_restore` mode=forgotten；`force` 只在用户确认后用于过期墓碑或被新版取代的记录。
+- 恢复前先 `memory_diff` / `memory_get` 确认是不是新版才该保留；恢复后重新检索确认可见，再跑 `memory_repair` check。

@@ -224,6 +224,9 @@ export class CordisMemoryService extends Service {
      )                                                  {
         return this.impl.restoreRecord(id, opts ?? {});
     }
+    restoreValidity(id        )                                                    {
+        return this.impl.restoreValidity(id);
+    }
     consolidateNow()                                                   {
         return this.impl.consolidateNow();
     }

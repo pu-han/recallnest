@@ -1,6 +1,7 @@
-import { canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, resolveScopeRef } from '../provider/kernel.js';
+import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimeline, resolveScopeRef,                                                             } from '../provider/kernel.js';
                                               
-import { resolve } from 'node:path';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
                                  
                  
                         
@@ -150,6 +151,9 @@ import { resolve } from 'node:path';
                                 
           
                       
+                                
+                           
+                                            
         
                                      
                         
@@ -165,6 +169,14 @@ import { resolve } from 'node:path';
                             
                            
                            
+                            
+                           
+                          
+                           
+                         
+                          
+                           
+                            
         
                                 
                       
@@ -311,6 +323,10 @@ import { resolve } from 'node:path';
                                                                          
                                                    
                                                             
+                                              
+                   
+                      
+                
                                    
                                                      
                       
@@ -341,6 +357,22 @@ import { resolve } from 'node:path';
                                  
                              
       
+                                       
+                        
+         
+                          
+                        
+      
+                                   
+                          
+                        
+      
+                                             
+                         
+                        
+                         
+                         
+       
  
                                                                            
                                  
@@ -1106,6 +1138,7 @@ function applySummaryDedupe(opts                    , exec         , records    
                           
                          
                               
+                      
  
                             
                
@@ -1117,6 +1150,11 @@ function applySummaryDedupe(opts                    , exec         , records    
                     
                       
                             
+               
+                           
+                                
+                                            
+      
  
                                        
                   
@@ -1152,7 +1190,7 @@ function scopeDescriptions(service                   , agent         )          
 export function memorySearchTool(opts                    )                                     {
     return {
         name: 'memory_search',
-        description: 'Search saved memories by keyword or meaning (lexical + local vector recall). Returns id/scope/kind/tags and a short summary; use memory_get for full content. Hits recovered by multi-hop graph expansion (not a direct keyword/vector match) are marked 联想 in the rendered output and carry graphExpanded=true. Out-of-scope hits return only the list of scopes (name, hit count, purpose — no record summaries) in the outOfScope field instead of auto-raising approval; pass requestApproval=true only when those scopes are genuinely relevant.',
+        description: 'Search saved memories by keyword or meaning (lexical + local vector recall). Returns id/scope/kind/tags and a short summary; use memory_get for full content. Hits recovered by multi-hop graph expansion (not a direct keyword/vector match) are marked 联想 in the rendered output and carry graphExpanded=true. Pass explain=true to include fastPath / graphExpanded / activation breakdown diagnostics. Out-of-scope hits return only the list of scopes (name, hit count, purpose — no record summaries) in the outOfScope field instead of auto-raising approval; pass requestApproval=true only when those scopes are genuinely relevant.',
         parameters: {
             query: { type: 'string', required: true },
             scope: { type: 'string', description: SCOPE_DESCRIPTION },
@@ -1160,6 +1198,7 @@ export function memorySearchTool(opts                    )                      
             includeSuperseded: { type: 'boolean', description: '默认 false；true 时把已被 supersede 的旧版本也返回（历史核对）' },
             summaryChars: { type: 'number', description: `每条摘要的字数上限（默认 ${DEFAULT_SUMMARY_CHARS}，20~2000）` },
             asOf: { type: 'string', description: '双时态检索时间点（ISO 时间或毫秒时间戳）：只返回该时刻存在且成立的记忆，例如「当时我相信什么」。省略 = 当前。已物理清理的墓碑无法恢复。' },
+            explain: { type: 'boolean', description: '默认 false；true 时每条命中附带 explain：是否走双过程快通道、是否图/时序补召回，以及激活场分解（相关/保持/效用/重要/置信/联想/contextBoost/最终分）。' },
             description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
             requestApproval: { type: 'boolean', description: '默认 false：范围外命中只返回作用域清单（scope + 条数 + 用途，不含任何记忆内容），不自动弹审批；true = 立即向用户发起审批，允许的条目并入 records。确认这些作用域的用途确实与本次任务相关后再传 true。' },
         },
@@ -1236,6 +1275,15 @@ export function memorySearchTool(opts                    )                      
                         ...((h     
                                                     
                          ).graphExpanded === true ? { graphExpanded: true } : {}),
+                        ...(args.explain === true ? {
+                            explain: {
+                                ...((h                          ).fastPath === true ? { fastPath: true } : {}),
+                                ...((h                               ).graphExpanded === true ? { graphExpanded: true } : {}),
+                                ...((h                                           ).activation !== undefined
+                                    ? { activation: (h                                          ).activation }
+                                    : {}),
+                            },
+                        } : {}),
                     })),
                 };
                 const denied = outside.length - approvedOutside.length;
@@ -2704,6 +2752,446 @@ export function memoryInsightTool(opts                    )                     
         },
     };
 }
+                             
+                                  
+                      
+                       
+                  
+                
+                
+                      
+                   
+                         
+ 
+                               
+                                 
+                            
+                                      
+                                            
+                       
+                         
+                        
+ 
+function eventTime(fact                )         {
+    return fact.eventAt ?? fact.validFrom ?? fact.recordedAt;
+}
+function eventRecord(fact                )                   {
+    return {
+        id: fact.id,
+        content: fact.content,
+        kind: fact.kind,
+        ...(fact.scope !== undefined ? { scope: fact.scope } : {}),
+        ...(fact.episodeId !== undefined ? { episodeId: fact.episodeId } : {}),
+        ...(fact.eventAt !== undefined ? { eventAt: fact.eventAt } : {}),
+        createdAt: fact.recordedAt,
+        ...(fact.validFrom !== undefined ? { validFrom: fact.validFrom } : {}),
+        ...(fact.validUntil !== undefined ? { validUntil: fact.validUntil } : {}),
+        causes: [...fact.causes],
+        ...(fact.importance !== undefined ? { importance: fact.importance } : {}),
+    };
+}
+export function memoryEventsTool(opts                    )                                     {
+    return {
+        name: 'memory_events',
+        description: 'Query the temporal/event graph. action=timeline (default) returns facts ordered by event time, optionally filtered by episodeId / from / to / at / causesOf; action=graph returns a bounded visible subgraph (facts, episodes, causal edges). Only records readable in the current session are included, and memory_block is respected.',
+        parameters: {
+            action: { type: 'string', enum: ['timeline', 'graph'], description: 'timeline（默认）按时间查询事件；graph 返回事件 / 情景 / 因果子图' },
+            scopes: { type: 'array', items: { type: 'string' }, description: '要查询的作用域；省略或 all 查询当前可见作用域' },
+            episodeId: { type: 'string', description: '只看同一 episode（情景）的事件' },
+            from: { type: 'number', description: '起始时间（毫秒时间戳，含）' },
+            to: { type: 'number', description: '结束时间（毫秒时间戳，含）' },
+            at: { type: 'number', description: '只保留该时刻有效的记忆（毫秒时间戳）' },
+            causesOf: { type: 'string', description: '只返回该原因记录的后代（因果链）' },
+            limit: { type: 'number', description: '1~500，默认 100' },
+            description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
+        },
+        async execute(args            , exec          )                        {
+            const service = svc(opts);
+            const agent = agentOf(exec);
+            requireDescription(service, agent, args.description);
+            const action = args.action === 'graph' ? 'graph' : 'timeline';
+            const requested = Array.isArray(args.scopes) ? args.scopes.map((scope) => String(scope).trim()).filter((scope) => scope !== '') : [];
+            const all = requested.length === 0 || requested.some((scope) => scope === 'all' || scope === '*');
+            const scopes = all
+                ? [...new Set([...allKnownScopes(service), ...readScopes(opts, service, agent)])]
+                : [...new Set(requested)];
+            if (scopes.length === 0) {
+                return {
+                    action,
+                    facts: [],
+                    ...(action === 'graph' ? { episodes: [], causalEdges: [] } : {}),
+                    totalFacts: 0,
+                    visibleFacts: 0,
+                };
+            }
+            try {
+                const raw = await service.list({
+                    scopes,
+                    limit: 100000,
+                    includeExpired: true,
+                    includeSuperseded: true,
+                    includeDormant: true,
+                    ...(agent !== undefined ? { agent } : {}),
+                });
+                const decide = decisionMaker(service, agent);
+                const policy = visibilityPolicy(service, agent);
+                const visible = raw.filter((record) => {
+                    if (!recordAllowed(decide, policy, record.scope, record.kind))
+                        return false;
+                    if (agent !== undefined && typeof service.isRecordBlocked === 'function') {
+                        try {
+                            if (service.isRecordBlocked(agent, { id: record.id, scope: record.scope }))
+                                return false;
+                        }
+                        catch (error) { noteError('source/tool-memory/src/index.ts:memory_events-block', error); }
+                    }
+                    return true;
+                });
+                const visibleGraph = buildEventGraph(visible                                 );
+                const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 100;
+                const limit = Math.min(500, Math.max(1, rawLimit));
+                if (action === 'graph') {
+                    const sorted = [...visibleGraph.facts].sort((a, b) => eventTime(a) - eventTime(b) || a.id.localeCompare(b.id));
+                    const limited = sorted.slice(0, limit);
+                    const limitedGraph = buildEventGraph(limited.map(eventRecord));
+                    return {
+                        action,
+                        facts: limitedGraph.facts,
+                        episodes: limitedGraph.episodes,
+                        causalEdges: limitedGraph.causalEdges,
+                        totalFacts: raw.length,
+                        visibleFacts: visibleGraph.facts.length,
+                        ...(sorted.length > limit ? { truncated: true } : {}),
+                    };
+                }
+                const query                                           = { limit: Math.min(500, limit + 1) };
+                if (typeof args.episodeId === 'string' && args.episodeId.trim() !== '')
+                    query.episodeId = args.episodeId.trim();
+                if (typeof args.from === 'number' && Number.isFinite(args.from))
+                    query.from = args.from;
+                if (typeof args.to === 'number' && Number.isFinite(args.to))
+                    query.to = args.to;
+                if (typeof args.at === 'number' && Number.isFinite(args.at))
+                    query.at = args.at;
+                if (typeof args.causesOf === 'string' && args.causesOf.trim() !== '')
+                    query.causesOf = args.causesOf.trim();
+                const probe = queryEventTimeline(visibleGraph, query);
+                return {
+                    action,
+                    facts: probe.slice(0, limit),
+                    totalFacts: raw.length,
+                    visibleFacts: visibleGraph.facts.length,
+                    ...(probe.length > limit ? { truncated: true } : {}),
+                };
+            }
+            catch (error) {
+                throw toolError(error);
+            }
+        },
+    };
+}
+                              
+               
+                                    
+                    
+                         
+ 
+                                
+               
+                                   
+                      
+                    
+ 
+export function memoryRestoreTool(opts                    )                                       {
+    return {
+        name: 'memory_restore',
+        description: 'Restore a memory. mode=validity (default) clears automatic invalidation (validUntil / conflict markers) so the record is active again; mode=forgotten restores a tombstoned (memory_forget) record, optionally with force to bypass tombstone retention. Requires write permission in the record scope; ambiguous prefixes must be expanded to a full id.',
+        parameters: {
+            id: { type: 'string', required: true, description: '记忆 id 或唯一前缀；匹配多条时必须给完整 id' },
+            mode: { type: 'string', enum: ['validity', 'forgotten'], description: 'validity（默认）撤销自动失效；forgotten 恢复被软删的记录' },
+            force: { type: 'boolean', description: '仅 forgotten：绕过墓碑保留期 / 被新版 supersedes 的限制（谨慎）' },
+            description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
+        },
+        async execute(args             , exec          )                         {
+            const service = svc(opts);
+            const agent = agentOf(exec);
+            requireDescription(service, agent, args.description);
+            const rawId = typeof args.id === 'string' ? args.id.trim() : '';
+            if (rawId === '')
+                throw new MemoryToolError('RECORD_NOT_FOUND', 'id 不能为空');
+            const mode = args.mode === 'forgotten' ? 'forgotten' : 'validity';
+            if (typeof service.getByIds !== 'function')
+                throw new MemoryToolError('UNSUPPORTED', '当前 provider 不支持 memory_restore（请升级 @pu-han/recallnest）');
+            const matches = service.getByIds([rawId]);
+            const unique = new Map(matches.map((record) => [record.id, record]));
+            if (unique.size === 0)
+                throw new MemoryToolError('RECORD_NOT_FOUND', `没有找到记忆 ${rawId}`);
+            if (unique.size > 1)
+                throw new MemoryToolError('ID_AMBIGUOUS', `前缀 ${rawId} 匹配到 ${unique.size} 条记忆，请改用完整 id`);
+            const record = [...unique.values()][0] ;
+            const policy = visibilityPolicy(service, agent);
+            const decide = decisionMaker(service, agent);
+            if (agent !== undefined && service.isScopeBlocked?.(agent, record.scope) === true)
+                throw new MemoryToolError('SCOPE_BLOCKED', `作用域 ${record.scope} 已被屏蔽，不能恢复该记忆`);
+            const decision = decide('write', record.scope);
+            if (decision !== undefined && !decision.allowed)
+                throw writeDecisionError(decision, record.scope, 'write');
+            if (!scopeWritableBy(decide, service, agent, policy, record.scope))
+                throw scopeWriteBlockedError(policy, record.scope, 'write');
+            if (mode === 'forgotten') {
+                if (typeof service.restoreRecord !== 'function')
+                    throw new MemoryToolError('UNSUPPORTED', '当前 provider 不支持恢复被遗忘记录（请升级 @pu-han/recallnest）');
+                const result = service.restoreRecord(record.id, { ...(args.force === true ? { force: true } : {}) });
+                return { id: record.id, mode, restored: result.restored, ...(result.reason !== undefined ? { reason: result.reason } : {}) };
+            }
+            if (typeof service.restoreValidity !== 'function')
+                throw new MemoryToolError('UNSUPPORTED', '当前 provider 不支持撤销自动失效（请升级 @pu-han/recallnest）');
+            const result = service.restoreValidity(record.id);
+            return { id: record.id, mode, restored: result.restored, ...(result.reason !== undefined ? { reason: result.reason } : {}) };
+        },
+    };
+}
+function resolveToolPath(agent         , raw        )         {
+    const cwd = (agent     
+                   
+                      
+                              
+              
+          
+                 )?.session?.header?.cwd;
+    return typeof cwd === 'string' && cwd.trim() !== '' ? resolve(cwd, raw) : resolve(raw);
+}
+                             
+                 
+                   
+                        
+                         
+ 
+                               
+                 
+                    
+                     
+                  
+                     
+                       
+ 
+export function memoryExportTool(opts                    )                                     {
+    return {
+        name: 'memory_export',
+        description: 'Export currently visible active or dormant memories (not candidates, tombstones, superseded or expired versions) to a JSON file for migration or inspection. Writes plaintext; default refuses to overwrite an existing file. Use memory_import to import it back.',
+        parameters: {
+            path: { type: 'string', required: true, description: '目标文件路径（绝对路径，或相对当前会话工作目录）；父目录会创建' },
+            scope: { type: 'string', description: "省略/all=导出当前可见作用域；其他值只导出指定作用域（如 'global' / 项目作用域）" },
+            overwrite: { type: 'boolean', description: '默认 false；true 时覆盖已有文件' },
+            description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
+        },
+        async execute(args            , exec          )                        {
+            const service = svc(opts);
+            const agent = agentOf(exec);
+            requireDescription(service, agent, args.description);
+            const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+            if (rawPath === '')
+                throw new MemoryToolError('EXPORT_PATH_REQUIRED', 'path 不能为空');
+            const requestedScope = typeof args.scope === 'string' ? args.scope.trim() : '';
+            let scopes          ;
+            if (requestedScope === '' || requestedScope === 'all' || requestedScope === '*') {
+                scopes = [...new Set([...allKnownScopes(service), ...readScopes(opts, service, agent)])];
+            }
+            else {
+                const resolved = resolveScope(opts, service, exec, requestedScope, 'read');
+                scopes = resolved.all
+                    ? [...new Set([...allKnownScopes(service), ...readScopes(opts, service, agent)])]
+                    : resolved.scope !== undefined ? [resolved.scope] : [];
+            }
+            try {
+                const raw = scopes.length === 0 ? [] : await service.list({
+                    scopes,
+                    limit: 100000,
+                    includeDormant: true,
+                    ...(agent !== undefined ? { agent } : {}),
+                });
+                const decide = decisionMaker(service, agent);
+                const policy = visibilityPolicy(service, agent);
+                const visible = raw.filter((record) => {
+                    if (!recordAllowed(decide, policy, record.scope, record.kind))
+                        return false;
+                    if (agent !== undefined && typeof service.isRecordBlocked === 'function') {
+                        try {
+                            if (service.isRecordBlocked(agent, { id: record.id, scope: record.scope }))
+                                return false;
+                        }
+                        catch (error) { noteError('source/tool-memory/src/index.ts:memory_export-block', error); }
+                    }
+                    return true;
+                });
+                const exportedAt = Date.now();
+                const records = visible.map((record) => ({
+                    scope: record.scope,
+                    kind: record.kind,
+                    content: record.content,
+                    tags: Array.isArray(record.tags) ? record.tags.map(String) : [],
+                    importance: typeof record.importance === 'number' && Number.isFinite(record.importance) ? record.importance : 0.5,
+                    createdAt: typeof record.createdAt === 'number' ? record.createdAt : record.updatedAt,
+                    updatedAt: record.updatedAt,
+                    ...(Array.isArray(record.triggers) ? { triggers: record.triggers.map(String) } : {}),
+                    ...(typeof record.expiredAt === 'number' ? { expiredAt: record.expiredAt } : {}),
+                    ...(record.initial === true ? { initial: true } : {}),
+                })).sort((a, b) => a.scope.localeCompare(b.scope) || a.createdAt - b.createdAt);
+                const payload = { version: 2, exportedAt, records };
+                const target = resolveToolPath(agent, rawPath);
+                const text = `${JSON.stringify(payload, null, 2)}\n`;
+                try {
+                    mkdirSync(dirname(target), { recursive: true });
+                    writeFileSync(target, text, {
+                        encoding: 'utf8',
+                        flag: args.overwrite === true ? 'w' : 'wx',
+                        mode: 0o600,
+                    });
+                }
+                catch (error) {
+                    if ((error                      )?.code === 'EEXIST')
+                        throw new MemoryToolError('EXPORT_EXISTS', `目标文件已存在：${target}；确认要覆盖时传 overwrite=true`);
+                    throw toolError(error);
+                }
+                return {
+                    path: target,
+                    records: records.length,
+                    scopes: [...new Set(records.map((record) => record.scope))],
+                    bytes: Buffer.byteLength(text, 'utf8'),
+                    withheld: raw.length - visible.length,
+                    exportedAt,
+                };
+            }
+            catch (error) {
+                throw toolError(error);
+            }
+        },
+    };
+}
+                             
+                 
+                      
+                         
+ 
+                               
+                    
+                  
+                    
+                    
+                    
+                            
+                      
+                     
+                      
+                      
+ 
+export function memoryImportTool(opts                    )                                     {
+    return {
+        name: 'memory_import',
+        description: 'Import records from a JSON or JSONL file written by memory_export (or the panel export). Default is a preview only; pass confirm=true to actually import. Only records whose scope is writable in the current session are imported; blocked/invalid records are reported and skipped. Scope metadata is not imported.',
+        parameters: {
+            path: { type: 'string', required: true, description: '要导入的 JSON/JSONL 文件路径（绝对路径，或相对当前会话工作目录）' },
+            confirm: { type: 'boolean', description: '默认 false 只预览；确认导入时传 true' },
+            description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
+        },
+        async execute(args            , exec          )                        {
+            const service = svc(opts);
+            const agent = agentOf(exec);
+            requireDescription(service, agent, args.description);
+            const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+            if (rawPath === '')
+                throw new MemoryToolError('IMPORT_PATH_REQUIRED', 'path 不能为空');
+            if (typeof service.importRecords !== 'function')
+                throw new MemoryToolError('UNSUPPORTED', '当前 provider 不支持导入（请升级 @pu-han/recallnest）');
+            const target = resolveToolPath(agent, rawPath);
+            let text        ;
+            try {
+                if (statSync(target).size > 64 * 1024 * 1024)
+                    throw new MemoryToolError('IMPORT_TOO_LARGE', '导入文件超过 64 MB 上限');
+                text = readFileSync(target, 'utf8');
+            }
+            catch (error) {
+                if (error instanceof MemoryToolError)
+                    throw error;
+                throw new MemoryToolError('IMPORT_READ_FAILED', `无法读取导入文件 ${target}：${(error         )?.message ?? String(error)}`);
+            }
+            let parsed         ;
+            try {
+                parsed = JSON.parse(text);
+            }
+            catch {
+                try {
+                    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+                    parsed = lines.map((line) => JSON.parse(line)           );
+                }
+                catch {
+                    throw new MemoryToolError('IMPORT_INVALID', '导入文件既不是合法 JSON，也不是 JSONL');
+                }
+            }
+            const list = Array.isArray(parsed)
+                ? parsed
+                : parsed !== null && typeof parsed === 'object' && Array.isArray((parsed                         ).records)
+                    ? (parsed                          ).records
+                    : null;
+            if (list === null)
+                throw new MemoryToolError('IMPORT_INVALID', '导入格式不对：需要 {version, records:[...]} 或记录数组');
+            if (list.length > 5000)
+                throw new MemoryToolError('IMPORT_TOO_LARGE', `一次最多导入 5000 条（收到 ${list.length} 条）`);
+            const decide = decisionMaker(service, agent);
+            const policy = visibilityPolicy(service, agent);
+            const allowed            = [];
+            const blockedScopes = new Set        ();
+            let blocked = 0;
+            let invalid = 0;
+            for (const raw of list) {
+                if (raw === null || typeof raw !== 'object') {
+                    invalid += 1;
+                    continue;
+                }
+                const scopeRaw = typeof (raw                       ).scope === 'string'
+                    ? (raw                     ).scope
+                    : undefined;
+                const normalized = normalizeScopeInput(scopeRaw);
+                if (!normalized.ok || normalized.scope === undefined) {
+                    invalid += 1;
+                    continue;
+                }
+                if (agent !== undefined && service.isScopeBlocked?.(agent, normalized.scope) === true) {
+                    blockedScopes.add(normalized.scope);
+                    blocked += 1;
+                    continue;
+                }
+                if (!scopeWritableBy(decide, service, agent, policy, normalized.scope)) {
+                    blockedScopes.add(normalized.scope);
+                    blocked += 1;
+                    continue;
+                }
+                allowed.push(raw);
+            }
+            const base = {
+                total: list.length,
+                planned: allowed.length,
+                blocked,
+                invalid,
+                blockedScopes: [...blockedScopes].sort(),
+            };
+            if (args.confirm !== true)
+                return { dryRun: true, ...base };
+            const payload = Array.isArray(parsed)
+                ? allowed
+                : { ...(parsed                           ), records: allowed };
+            const result = await service.importRecords(payload);
+            return {
+                dryRun: false,
+                ...base,
+                imported: result.imported,
+                skipped: result.skipped,
+                rejected: result.rejected,
+                errors: result.errors,
+            };
+        },
+    };
+}
 export function memoryTools(opts                    ) {
     const built = {
         memory_save: memorySaveTool(opts),
@@ -2722,6 +3210,10 @@ export function memoryTools(opts                    ) {
         memory_get: memoryGetTool(opts),
         memory_block: memoryBlockTool(opts),
         memory_hooks: memoryHooksTool(opts),
+        memory_events: memoryEventsTool(opts),
+        memory_restore: memoryRestoreTool(opts),
+        memory_export: memoryExportTool(opts),
+        memory_import: memoryImportTool(opts),
     };
     const wrapped = {}                ;
     for (const name of Object.keys(built)                             ) {

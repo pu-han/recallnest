@@ -52,6 +52,24 @@ test('memory_search 的 summaryChars 可调，且有上下界', async () => {
     assert.equal((await tool.execute({ query: 'pnpm', summaryChars: 20 })).records[0]!.summary, `${'长'.repeat(20)}…`);
     assert.equal((await tool.execute({ query: 'pnpm', summaryChars: 1 })).records[0]!.summary, `${'长'.repeat(20)}…`);
 });
+test('memory_search explain: 返回路径与激活场分解，默认不返回', async () => {
+    const activation = {
+        score: 0.9, relevance: 0.8, retention: 0.7, utility: 0.2,
+        importance: 0.5, confidence: 0.9, association: 0.1, contextBoost: 1.1,
+    };
+    const explained = {
+        ...service,
+        search: async () => [{ record, score: 0.9, fastPath: true, graphExpanded: true, activation }],
+    };
+    const tool = memorySearchTool({ getService: () => explained });
+    const result = await tool.execute({ query: 'pnpm', explain: true });
+    assert.deepEqual(result.records[0]!.explain, { fastPath: true, graphExpanded: true, activation });
+    const text = renderSearchResult(result, label);
+    assert.match(text, /双过程快通道/);
+    assert.match(text, /激活分解/);
+    const plain = await memorySearchTool({ getService: () => service }).execute({ query: 'pnpm' });
+    assert.equal(plain.records[0]!.explain, undefined);
+});
 test('memory_get 默认字段与原行为一致：content + scope + kind + tags', async () => {
     const tool = memoryGetTool({ getService: () => service });
     const result = await tool.execute({ ids: [record.id] });
