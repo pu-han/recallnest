@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { MemoryRecord } from '../src/store.ts';
+import { claimModality } from '../src/cognitive/claims.ts';
 import { CONTRADICTION_HIGH, CONTRADICTION_MEDIUM, alignedDetailConflict, assessContradiction, assessRecordContradiction, compareClaims, contradictionLevel, extractClaims, hasAlignedCriticalDetailConflict, identifierDifferenceRate, lexicalSimilarity, numericDifferenceRate, textTokens, } from '../src/cognitive/contradiction.ts';
 function approx(actual: number, expected: number, message?: string): void {
     assert.ok(Math.abs(actual - expected) < 1e-9, message ?? `${actual} ≈ ${expected}`);
@@ -143,6 +144,19 @@ test('alignedDetailConflict：同一句式里的细节被替换才判冲突', ()
     );
     assert.equal(complement.conflicted, false);
     assert.equal(hasAlignedCriticalDetailConflict('使用 pnpm 安装依赖', '使用 npm 安装依赖'), true);
+});
+test('模态：承诺/计划/不确定表述不作为已证实事实互相推翻', () => {
+    assert.equal(claimModality('好的好的，等一下'), 'commitment');
+    assert.equal(claimModality('端口可能是 8080'), 'hedged');
+    assert.equal(claimModality('端口是 8080'), 'asserted');
+    const plan = alignedDetailConflict('计划端口是 8080', '计划端口是 9090');
+    assert.equal(plan.conflicted, false);
+    assert.equal(plan.leftModality, 'commitment');
+    assert.equal(plan.rightModality, 'commitment');
+    assert.equal(claimModality('重启之后端口是 8080'), 'asserted');
+    assert.equal(alignedDetailConflict('重启之后端口是 8080', '重启之后端口是 9090').conflicted, true);
+    assert.equal(hasAlignedCriticalDetailConflict('端口可能是 8080', '端口可能是 9090'), false);
+    assert.equal(alignedDetailConflict('端口是 8080', '端口是 9090').conflicted, true);
 });
 test('contradictionLevel：阈值边界与越界夹取', () => {
     assert.equal(contradictionLevel(1), 'high');

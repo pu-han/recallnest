@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { entityNodeId, extractEntities,             } from './entities.js';
-import { hasCriticalDetailConflict } from '../cognitive/conflict.js';
+import { hasCriticalDetailConflict } from '../cognitive/claims.js';
 import { assessContradiction } from '../cognitive/contradiction.js';
                                                                                                                                                                                                                                                                                                                                                
 export const RELATION_WEIGHT_COSINE = 0.45;

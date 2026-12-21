@@ -1,6 +1,7 @@
 import { clamp01, isTombstonedRecord, normalizeContent, type CognitiveFields, type MemoryRecord, type MemoryStore, } from '../store.ts';
 import { CONFLICT_MIN_SIMILARITY } from './conflict.ts';
-import { assessContradiction, CONTRADICTION_MEDIUM, hasAlignedCriticalDetailConflict, type ContradictionAssessment } from './contradiction.ts';
+import { hasAlignedCriticalDetailConflict } from './claims.ts';
+import { assessContradiction, CONTRADICTION_MEDIUM, type ContradictionAssessment } from './contradiction.ts';
 const DAY_MS = 86400000;
 export const FRESH_WINDOW_DAYS = 3;
 export const FRESH_BONUS = 0.12;

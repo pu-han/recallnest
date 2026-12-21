@@ -98,6 +98,13 @@ test('planValidityOnConflict：端口这种"差异率极小但确实变了"的�
     assert.ok(plan.confidence >= 0.3, '关键细节不一致的布尔证据兜底，不该因为差异率小而判低');
     assert.equal(plan.assessment.signals.criticalDetailConflict, true);
 });
+test('planValidityOnConflict：承诺语气不当作已证实事实互相推翻', () => {
+    const store = freshStore();
+    const old = save(store, '计划端口是 8080');
+    const plan = planValidityOnConflict({ oldRecord: old, newContent: '计划端口是 9090', similarity: 0.98, now: NOW });
+    assert.equal(plan.invalidateOld, false);
+    assert.equal(plan.reason, 'soft-conflict');
+});
 test('planValidityOnConflict：同内容重述 → 刷新，不失效', () => {
     const store = freshStore();
     const old = save(store, '设备是 aarch64');

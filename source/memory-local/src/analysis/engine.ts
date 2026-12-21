@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { entityNodeId, extractEntities, type Entity } from './entities.ts';
-import { hasCriticalDetailConflict } from '../cognitive/conflict.ts';
+import { hasCriticalDetailConflict } from '../cognitive/claims.ts';
 import { assessContradiction } from '../cognitive/contradiction.ts';
 import type { AnalysisMemory, AnalysisMode, AnalysisResult, AnalysisStats, AnalyzeInput, AnalyzeOptions, ClusterEntity, ConflictEvidence, ConflictKind, ConflictRecord, ConflictStatus, EvolutionEvent, EvolutionTrack, KnowledgeCluster, ReasoningPath, RelationEvidence, RelationRecord, RelationStrength, RelationType, } from './types.ts';
 export const RELATION_WEIGHT_COSINE = 0.45;

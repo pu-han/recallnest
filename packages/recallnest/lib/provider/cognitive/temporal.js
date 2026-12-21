@@ -1,6 +1,7 @@
 import { clamp01, isTombstonedRecord, normalizeContent,                                                            } from '../store.js';
 import { CONFLICT_MIN_SIMILARITY } from './conflict.js';
-import { assessContradiction, CONTRADICTION_MEDIUM, hasAlignedCriticalDetailConflict,                              } from './contradiction.js';
+import { hasAlignedCriticalDetailConflict } from './claims.js';
+import { assessContradiction, CONTRADICTION_MEDIUM,                              } from './contradiction.js';
 const DAY_MS = 86400000;
 export const FRESH_WINDOW_DAYS = 3;
 export const FRESH_BONUS = 0.12;

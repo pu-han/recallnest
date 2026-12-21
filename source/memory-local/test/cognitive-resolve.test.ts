@@ -146,6 +146,10 @@ test('来源可信度表：user/explicit 最高、auto 最低、未知走默认�
     assert.equal(sourceCredibility(rec('a', 'x', { source: { origin: 'mystery' } })), DEFAULT_SOURCE_CREDIBILITY);
     assert.equal(sourceCredibility(rec('a', 'x', { source: {} })), DEFAULT_SOURCE_CREDIBILITY);
 });
+test('来源可信度纳入置信度与 trust 标注', () => {
+    assert.ok(sourceCredibility(rec('c1', 'x', { confidence: 0.2 })) < sourceCredibility(rec('c2', 'x', { confidence: 0.9 })));
+    assert.ok(sourceCredibility(rec('c3', 'x', { trust: 'inferred' })) < sourceCredibility(rec('c4', 'x', { trust: 'user' })));
+});
 test('同一对记录必须不同，否则抛错', () => {
     const only = rec('same', '内容');
     assert.throws(() => resolveConflict({ newer: only, older: only }), /必须是两条不同的记录/);

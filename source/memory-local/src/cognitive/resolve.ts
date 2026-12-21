@@ -10,11 +10,25 @@ export const DEFAULT_INVALIDATE_THRESHOLD = 0.6;
 export const DEFAULT_KEEP_THRESHOLD = 0.4;
 export { SOURCE_CREDIBILITY, DEFAULT_SOURCE_CREDIBILITY } from '../source-credibility.ts';
 import { credibilityOf } from '../source-credibility.ts';
+const TRUST_FACTOR: Readonly<Record<string, number>> = {
+    user: 1, explicit: 1, manual: 1, verified: 1,
+    tool: 0.9, consolidation: 0.8, agent: 0.7, subagent: 0.65, inferred: 0.6, auto: 0.5, import: 0.4,
+};
 export function sourceCredibility(record: MemoryRecord): number {
     const source = record.source as {
         origin?: unknown;
     } | undefined;
-    return credibilityOf(source?.origin);
+    let weight = credibilityOf(source?.origin);
+    const confidence = (record as MemoryRecord & { confidence?: unknown }).confidence;
+    if (typeof confidence === 'number' && Number.isFinite(confidence))
+        weight *= 0.5 + 0.5 * clamp01(confidence);
+    const trust = (record as MemoryRecord & { trust?: unknown }).trust;
+    if (typeof trust === 'string') {
+        const factor = TRUST_FACTOR[trust.trim().toLowerCase()];
+        if (factor !== undefined)
+            weight *= factor;
+    }
+    return clamp01(weight);
 }
 export type ResolveAction = 'invalidate-old' | 'merge' | 'keep-both';
 export type ResolveReason = 'identical-content' | 'compatible-statements' | 'newer-dominant' | 'older-dominant' | 'balanced-evidence' | 'lineage-conflict' | 'cross-scope';

@@ -1,6 +1,6 @@
 import { clamp01, cosineSimilarity, generationOf, isTombstonedRecord, newId, normalizeContent, type CognitiveFields, type CognitiveRecord, type MemoryRecord, type MemoryScope, type MemoryStore, type ScopeStore, } from '../store.ts';
 import { unionTags } from './merge.ts';
-import { hasCriticalDetailConflict } from './conflict.ts';
+import { hasCriticalDetailConflict } from './claims.ts';
 import { validFromOf, validUntilOf } from './temporal.ts';
 import { tokenize } from '../scoring.ts';
 export const CONSOLIDATION_THRESHOLD = 0.9;

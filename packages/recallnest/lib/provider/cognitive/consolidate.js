@@ -1,6 +1,6 @@
 import { clamp01, cosineSimilarity, generationOf, isTombstonedRecord, newId, normalizeContent,                                                                                                                     } from '../store.js';
 import { unionTags } from './merge.js';
-import { hasCriticalDetailConflict } from './conflict.js';
+import { hasCriticalDetailConflict } from './claims.js';
 import { validFromOf, validUntilOf } from './temporal.js';
 import { tokenize } from '../scoring.js';
 export const CONSOLIDATION_THRESHOLD = 0.9;

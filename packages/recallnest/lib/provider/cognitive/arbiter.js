@@ -1,5 +1,5 @@
 import { tokenize, cosine } from '../scoring.js';
-import { alignedDetailConflict } from './contradiction.js';
+import { alignedDetailConflict } from './claims.js';
                                                     
                                                                                                                                                            
                                   
@@ -84,14 +84,6 @@ export function extractFactTokens(text        )             {
     }
     return { numbers, paths };
 }
-function sameSet(a                     , b                     )          {
-    if (a.size !== b.size)
-        return false;
-    for (const v of a)
-        if (!b.has(v))
-            return false;
-    return true;
-}
 const NEGATION_RE = /(?:不要|不能|不用|不允许|禁止|取消|停止|禁用|永不|勿|别|未|没|不|not\b|never\b|without\b|cannot\b|n't\b|disable)/i;
                                   
                               
@@ -113,10 +105,9 @@ export function hasNegationFlip(a        , b        )          {
                                
  
 export function detectFactConflict(a        , b        )                 {
-    const fa = extractFactTokens(a);
-    const fb = extractFactTokens(b);
-    const numbers = fa.numbers.size > 0 && fb.numbers.size > 0 && !sameSet(fa.numbers, fb.numbers);
-    const paths = fa.paths.size > 0 && fb.paths.size > 0 && !sameSet(fa.paths, fb.paths);
+    const aligned = alignedDetailConflict(a, b);
+    const numbers = aligned.numeric;
+    const paths = aligned.path;
     const negation = hasNegationFlip(a, b);
     return { conflict: numbers || paths || negation, numbers, paths, negation };
 }

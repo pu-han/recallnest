@@ -109,52 +109,8 @@ export function applyConflictMarker(store             , id        , assessment  
     located.store.insert(next);
     return true;
 }
+export { criticalDetails, hasCriticalDetailConflict } from './claims.js';
 export { canonicalIdentifier } from '../entity-normalize.js';
-import { canonicalIdentifier } from '../entity-normalize.js';
-const BYTE_UNITS                         = {
-    b: 1, kb: 1000, mb: 1000 ** 2, gb: 1000 ** 3, tb: 1000 ** 4,
-    kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3, tib: 1024 ** 4,
-};
-export function criticalDetails(content        )              {
-    const out = new Set        ();
-    // 先吃带单位的大小（10.4GB / 10600MB 视为等价），再扫裸数字，避免单位数字重复计入。
-    let stripped = content;
-    for (const m of content.matchAll(/(\d+(?:[.,]\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)\b/gi)) {
-        const value = Number.parseFloat(m[1] .replace(/,/g, ''));
-        const unit = BYTE_UNITS[m[2] .toLowerCase()];
-        if (Number.isFinite(value) && unit !== undefined)
-            out.add(`n:${Math.round(value * unit)}`);
-        stripped = stripped.replace(m[0], ' ');
-    }
-    for (const m of stripped.matchAll(/\d+(?:[.,]\d+)*/g))
-        out.add(`n:${m[0].replace(/,/g, '')}`);
-    for (const m of content.matchAll(/(?:\/[\w.\-]+){2,}|https?:\/\/\S+/g))
-        out.add(`p:${m[0]}`);
-    for (const m of content.toLowerCase().matchAll(/[a-z][a-z0-9_+.\-]{2,}/g)) {
-        if (!STOP_WORDS.has(m[0]))
-            out.add(`w:${canonicalIdentifier(m[0])}`);
-    }
-    return out;
-}
-const STOP_WORDS = new Set([
-    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'were', 'have', 'has',
-    'not', 'but', 'you', 'your', 'can', 'will', 'all', 'any', 'our', 'out', 'use', 'only',
-]);
-export function hasCriticalDetailConflict(a        , b        )          {
-    const left = criticalDetails(a);
-    const right = criticalDetails(b);
-    if (left.size === 0 || right.size === 0)
-        return false;
-    const isSubset = (x             , y             )          => {
-        for (const token of x)
-            if (!y.has(token))
-                return false;
-        return true;
-    };
-    if (isSubset(left, right) || isSubset(right, left))
-        return false;
-    return true;
-}
 
 
 //# sourceURL=source/memory-local/src/cognitive/conflict.ts

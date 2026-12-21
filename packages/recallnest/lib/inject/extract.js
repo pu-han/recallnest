@@ -19,6 +19,7 @@ export const EXTRACT_SYSTEM_PROMPT = [
     '只输出一个 JSON 数组，不要输出解释或其它文字。',
     '每条形如 {"content":"一句自包含的陈述","kind":"fact|decision|preference|procedure|note|rule|todo","tags":["..."],"importance":0.5,"confidence":0.8,"evidence":"对话中的原话片段"}。',
     '只提取用户明确表达、以后可复用的事实、决策、偏好、流程、规则或待办；不要臆测。',
+    '区分已证实事实、承诺/计划/意图与传闻或不确定说法：承诺、计划、意图优先归为 todo 或 state 并降低 confidence，不要当成事实；证据不足时不要从单方面说法推断。',
     '待办可带 "dueAt": 毫秒时间戳；事件/经历可带 "episodeId"（同一次经历/事件共用）、"eventAt"（事件发生时间）、"validFrom"/"validUntil"（事实有效期）。时间用 ISO 8601（如 2026-12-20T10:00:00+08:00）或毫秒时间戳；不确定就不要填，不要编造。',
     '没有可提取的内容就输出 []。',
 ].join('\n');

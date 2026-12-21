@@ -1,24 +1,13 @@
-import { clamp01, normalizeContent,                   } from '../store.js';
-import { hasCriticalDetailConflict, canonicalIdentifier } from './conflict.js';
+import { clamp01,                   } from '../store.js';
+import { extractClaims, hasCriticalDetailConflict, textTokens,                      } from './claims.js';
+export { alignedDetailConflict, extractClaims, hasAlignedCriticalDetailConflict, textTokens } from './claims.js';
+                                                                          
 export const CONTRADICTION_HIGH = 0.6;
 export const CONTRADICTION_MEDIUM = 0.3;
 export const NUMERIC_WEIGHT = 0.6;
 export const IDENTIFIER_WEIGHT = 0.4;
 export const DETAIL_WEIGHT = 0.65;
 export const CRITICAL_WEIGHT = 0.35;
-const STOP_WORDS = new Set([
-    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'were', 'have', 'has',
-    'not', 'but', 'you', 'your', 'can', 'will', 'all', 'any', 'our', 'out', 'use', 'only',
-]);
-const BYTE_UNITS                         = {
-    b: 1, kb: 1000, mb: 1000 ** 2, gb: 1000 ** 3, tb: 1000 ** 4,
-    kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3, tib: 1024 ** 4,
-};
-                                  
-                      
-                    
-                          
- 
                                           
                  
                          
@@ -49,35 +38,6 @@ const BYTE_UNITS                         = {
       
                                 
  
-export function extractClaims(content        )                  {
-    const numbers           = [];
-    const seenNumbers = new Set        ();
-    for (const m of content.matchAll(/-?\d+(?:[.,]\d+)*/g)) {
-        const value = Number(m[0].replace(/,/g, ''));
-        if (!Number.isFinite(value) || seenNumbers.has(value))
-            continue;
-        seenNumbers.add(value);
-        numbers.push(value);
-    }
-    const paths           = [];
-    const seenPaths = new Set        ();
-    for (const m of content.matchAll(/(?:\/[\w.\-]+){2,}|https?:\/\/\S+|[A-Za-z]:\\[^\s]+/g)) {
-        if (seenPaths.has(m[0]))
-            continue;
-        seenPaths.add(m[0]);
-        paths.push(m[0]);
-    }
-    const identifiers           = [];
-    const seenIds = new Set        ();
-    for (const m of content.toLowerCase().matchAll(/[a-z][a-z0-9_+.\-]{2,}/g)) {
-        const token = canonicalIdentifier(m[0]);
-        if (STOP_WORDS.has(token) || seenIds.has(token))
-            continue;
-        seenIds.add(token);
-        identifiers.push(token);
-    }
-    return { numbers, paths, identifiers };
-}
 function pairNumbers(left          , right          )                            {
     const a = [...left].sort((x, y) => x - y);
     const b = [...right].sort((x, y) => x - y);
@@ -195,18 +155,6 @@ export function contradictionLevel(confidence        )                          
         return 'medium';
     return 'low';
 }
-export function textTokens(text        )           {
-    const normalized = normalizeContent(text);
-    const tokens = new Set        ();
-    for (const m of normalized.matchAll(/[a-z0-9_.\-/]+/g))
-        tokens.add(m[0]);
-    const cjk = normalized.replace(/[^\u3400-\u9fff]/g, '');
-    if (cjk.length === 1)
-        tokens.add(cjk);
-    for (let i = 0; i + 1 < cjk.length; i++)
-        tokens.add(cjk.slice(i, i + 2));
-    return [...tokens];
-}
 export function lexicalSimilarity(a        , b        )         {
     const left = new Set(textTokens(a));
     const right = new Set(textTokens(b));
@@ -245,137 +193,6 @@ export function assessContradiction(leftContent        , rightContent        , o
 }
 export function assessRecordContradiction(a              , b              , options                       = {})                          {
     return assessContradiction(a.content, b.content, options);
-}
-
-                                        
-                        
-                     
-                  
-                        
-                       
- 
-
-                              
-                                
-                  
- 
-
-function splitClaimSentences(content        )           {
-    return content
-        .split(/[\n。！？；;!?]+/u)
-        .map((part) => part.trim())
-        .filter((part) => part !== '');
-}
-
-function scanAlignedDetails(sentence        )   
-                  
-                                 
-  {
-    const pattern = /(https?:\/\/[^\s]+)|((?:\/[\w.\-]+){2,})|([A-Za-z]:\\[^\s]+)|(-?\d+(?:[.,]\d+)*)|([A-Za-z][a-z0-9_+.\-]{2,})/g;
-    const tokens                       = [];
-    let frame = '';
-    let last = 0;
-    for (const match of sentence.matchAll(pattern)) {
-        const index = match.index ?? 0;
-        if (index < last)
-            continue;
-        const raw = match[0];
-        let kind                            ;
-        let value        ;
-        let consumed = raw.length;
-        if (match[1] !== undefined || match[2] !== undefined || match[3] !== undefined) {
-            kind = 'path';
-            value = raw;
-        }
-        else if (match[4] !== undefined) {
-            kind = 'num';
-            value = raw.replace(/,/g, '');
-            const unitMatch = /^\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)\b/i.exec(sentence.slice(index + raw.length));
-            if (unitMatch !== null) {
-                const unit = BYTE_UNITS[unitMatch[1] .toLowerCase()];
-                const numeric = Number(value);
-                if (unit !== undefined && Number.isFinite(numeric)) {
-                    value = `bytes:${Math.round(numeric * unit)}`;
-                    consumed += unitMatch[0].length;
-                }
-            }
-        }
-        else {
-            const id = raw.toLowerCase();
-            if (STOP_WORDS.has(id)) {
-                frame += sentence.slice(last, index) + raw;
-                last = index + raw.length;
-                continue;
-            }
-            kind = 'id';
-            value = id;
-        }
-        frame += sentence.slice(last, index) + `<${kind}>`;
-        tokens.push({ kind, value });
-        last = index + consumed;
-    }
-    frame += sentence.slice(last);
-    return { frame, tokens };
-}
-
-function frameJaccard(left        , right        )         {
-    const a = new Set(textTokens(left));
-    const b = new Set(textTokens(right));
-    if (a.size === 0 || b.size === 0)
-        return 0;
-    let common = 0;
-    for (const token of a)
-        if (b.has(token))
-            common++;
-    return clamp01(common / (a.size + b.size - common));
-}
-
-/** 只比较同一句式里同位置的关键细节；互补记录里多出来的字段不算冲突。 */
-export function alignedDetailConflict(leftContent        , rightContent        , options   
-                             
-  = {})                        {
-    const threshold = clamp01(options.frameSimilarity ?? 0.6);
-    const leftSentences = splitClaimSentences(leftContent);
-    const rightSentences = splitClaimSentences(rightContent);
-    const out                        = { conflicted: false, numeric: false, path: false, identifier: false, similarity: 0 };
-    for (const leftSentence of leftSentences) {
-        const left = scanAlignedDetails(leftSentence);
-        if (left.tokens.length === 0)
-            continue;
-        for (const rightSentence of rightSentences) {
-            const right = scanAlignedDetails(rightSentence);
-            if (right.tokens.length !== left.tokens.length)
-                continue;
-            const similarity = frameJaccard(left.frame, right.frame);
-            if (similarity < threshold)
-                continue;
-            let differs = false;
-            for (let index = 0; index < left.tokens.length; index++) {
-                const a = left.tokens[index] ;
-                const b = right.tokens[index] ;
-                if (a.kind === b.kind && a.value === b.value)
-                    continue;
-                differs = true;
-                if (a.kind === 'num' || b.kind === 'num')
-                    out.numeric = true;
-                if (a.kind === 'path' || b.kind === 'path')
-                    out.path = true;
-                if (a.kind === 'id' || b.kind === 'id')
-                    out.identifier = true;
-            }
-            if (!differs)
-                continue;
-            out.conflicted = true;
-            if (similarity > out.similarity)
-                out.similarity = similarity;
-        }
-    }
-    out.similarity = Number(out.similarity.toFixed(4));
-    return out;
-}
-
-export function hasAlignedCriticalDetailConflict(leftContent        , rightContent        )          {
-    return alignedDetailConflict(leftContent, rightContent).conflicted;
 }
 
 
