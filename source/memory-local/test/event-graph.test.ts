@@ -60,3 +60,26 @@ test('事件图谱：save 支持 episodeId/eventAt/causes/validFrom/validUntil�
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('时序图：同一 episode 的补召回按距种子事件的时间远近降权', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-eventgraph-time-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir, scopes: { global: true },
+        retrieval: { vector: { enabled: false } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    try {
+        const seed = await svc.save({ scope: 'global', kind: 'fact', content: 'zephyr 触发事件', episodeId: 'ep-time', eventAt: 1000 });
+        const near = await svc.save({ scope: 'global', kind: 'fact', content: '紧邻动作 alpha', episodeId: 'ep-time', eventAt: 2000 });
+        const far = await svc.save({ scope: 'global', kind: 'fact', content: '远期动作 omega', episodeId: 'ep-time', eventAt: 90000 });
+        const hits = await svc.search({ text: 'zephyr', scopes: ['global'], topK: 5 });
+        const ids = hits.map((hit) => hit.record.id);
+        assert.ok(ids.includes(seed.id));
+        assert.ok(ids.includes(near.id), '同 episode 的邻近动作应被补召回');
+        assert.ok(ids.includes(far.id), '同 episode 的远期动作也应保留为候选');
+        assert.ok(ids.indexOf(near.id) < ids.indexOf(far.id), '时间更近的动作应排在远期动作之前');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

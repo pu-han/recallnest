@@ -5845,6 +5845,17 @@ export class LocalMemoryService                             {
                                   
               ();
             const byEpisode = new Map                  ();
+            const episodeTimes = new Map                                      ();
+            const timeOf = (record              )         => {
+                const structured = record                    
+                                      
+                 ;
+                if (typeof structured.eventAt === 'number' && Number.isFinite(structured.eventAt))
+                    return structured.eventAt;
+                if (typeof record.validFrom === 'number' && Number.isFinite(record.validFrom))
+                    return record.validFrom;
+                return typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) ? record.createdAt : 0;
+            };
             const effects = new Map                  ();
             const episodeTags = new Map                     ();
             const episodeKinds = new Map                     ();
@@ -5861,6 +5872,11 @@ export class LocalMemoryService                             {
                         const list = byEpisode.get(structured.episodeId) ?? [];
                         list.push(record.id);
                         byEpisode.set(structured.episodeId, list);
+                        const time = timeOf(record);
+                        const span = episodeTimes.get(structured.episodeId) ?? { min: time, max: time };
+                        span.min = Math.min(span.min, time);
+                        span.max = Math.max(span.max, time);
+                        episodeTimes.set(structured.episodeId, span);
                         const tags = episodeTags.get(structured.episodeId) ?? new Set        ();
                         if (Array.isArray(record.tags)) {
                             for (const tag of record.tags) {
@@ -5887,7 +5903,7 @@ export class LocalMemoryService                             {
             }
             this.structuredGraphSeen = this.structuredGraphSeen || sawStructured;
             this.structuredGraphChecked = true;
-            const addNeighbor = (seedScore        , neighborId        )       => {
+            const addNeighbor = (seedScore        , neighborId        , weight = 1)       => {
                 if (candidates.has(neighborId) || eventExpandedIds.has(neighborId))
                     return;
                 const located = locatedById.get(neighborId);
@@ -5901,7 +5917,7 @@ export class LocalMemoryService                             {
                     return;
                 candidates.set(located.record.id, {
                     record: located.record,
-                    recallScore: Math.min(1, Math.max(0, seedScore)) * 0.45,
+                    recallScore: Math.min(1, Math.max(0, seedScore)) * 0.45 * weight,
                     isGlobal: located.record.scope === 'global',
                     vector: located.store.vectors.get(located.record.id) ?? null,
                 });
@@ -5914,8 +5930,15 @@ export class LocalMemoryService                             {
                                      
                  ;
                 if (typeof structured.episodeId === 'string' && structured.episodeId !== '') {
-                    for (const id of byEpisode.get(structured.episodeId) ?? [])
-                        addNeighbor(seed.recallScore, id);
+                    const span = episodeTimes.get(structured.episodeId);
+                    const seedTime = timeOf(seed.record);
+                    for (const id of byEpisode.get(structured.episodeId) ?? []) {
+                        const neighbor = locatedById.get(id)?.record;
+                        const proximity = neighbor !== undefined && span !== undefined && span.max > span.min
+                            ? Math.max(0, 1 - Math.min(1, Math.abs(timeOf(neighbor) - seedTime) / (span.max - span.min)))
+                            : 1;
+                        addNeighbor(seed.recallScore, id, 0.55 + 0.45 * proximity);
+                    }
                 }
                 if (Array.isArray(structured.causes)) {
                     for (const cause of structured.causes) {
