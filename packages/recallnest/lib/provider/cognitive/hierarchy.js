@@ -33,6 +33,11 @@ import { typeOf } from './memory-type.js';
                                       
  
 
+export const HIERARCHY_SUMMARY_TAGS                      = new Set(['daily', 'topic', 'global']);
+export function isHierarchySummary(record                              )          {
+    return (record.tags ?? []).some((tag) => HIERARCHY_SUMMARY_TAGS.has(String(tag).toLowerCase()));
+}
+
 /** 收集成员里出现的敏感标签（小写归一），供摘要产物继承，避免加密标签在摘要层丢失。 */
 function inheritedTags(records                                        , sensitiveTags                               )           {
     if (sensitiveTags === undefined || sensitiveTags.length === 0)
@@ -99,7 +104,7 @@ export function planDailySummaries(records                           , options  
         if (typeOf(record) !== 'episodic')
             continue;
         const tags = (record.tags ?? []).map((tag) => String(tag).toLowerCase());
-        if (tags.includes('daily') || tags.includes('topic'))
+        if (tags.includes('daily') || tags.includes('topic') || tags.includes('global'))
             continue;
         const day = dayKeyOf(eventAt);
         const key = `${record.scope}\u0000${day}`;
@@ -121,6 +126,38 @@ export function planDailySummaries(records                           , options  
             tags: ['daily', ...inheritedTags(group.records, options.sensitiveTags)],
             importance: Math.min(1, Math.max(0.5, ...group.records.map((record) => record.importance ?? 0.5))),
             sourceIds: group.records.map((record) => record.id ),
+        });
+    }
+    plans.sort((a, b) => a.scope.localeCompare(b.scope) || a.content.localeCompare(b.content));
+    return plans;
+}
+
+/** 主题摘要之上再压一层全局摘要，形成日 → 主题 → 全局的树状层级。 */
+export function planGlobalSummaries(topics                          , options                                                                                = {})                  {
+    const minTopics = Math.max(2, options.minTopics ?? 2);
+    const maxChars = Math.max(120, options.maxChars ?? 400);
+    const groups = new Map                                                                        ();
+    for (const [index, plan] of topics.entries()) {
+        const group = groups.get(plan.scope) ?? { scope: plan.scope, entries: [], indexes: [] };
+        group.entries.push(plan);
+        group.indexes.push(index);
+        groups.set(plan.scope, group);
+    }
+    const plans                  = [];
+    for (const group of groups.values()) {
+        if (group.entries.length < minTopics)
+            continue;
+        const body = summarize(group.entries.map((entry) => entry.content), maxChars);
+        if (body === '')
+            continue;
+        plans.push({
+            scope: group.scope,
+            kind: 'fact',
+            content: `全局 · 覆盖 ${group.entries.length} 个主题 —— ${body}`,
+            tags: ['global', 'raptor', 'consolidated', ...inheritedTags(group.entries, options.sensitiveTags)],
+            importance: Math.min(1, Math.max(0.7, ...group.entries.map((entry) => entry.importance))),
+            sourceIds: [],
+            sourceIndexes: [...new Set(group.indexes)].sort((a, b) => a - b),
         });
     }
     plans.sort((a, b) => a.scope.localeCompare(b.scope) || a.content.localeCompare(b.content));

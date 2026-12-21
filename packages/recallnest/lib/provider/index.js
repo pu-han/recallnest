@@ -36,7 +36,7 @@ import { buildEventGraph, queryEventTimeline,                                   
 import { EntityIndex } from './retrieval/entity-index.js';
 import { acquireInstanceLock, releaseInstanceLock } from './instance-lock.js';
 import { inferMemoryType, parseMemoryType, typeIntentBoost,                 } from './cognitive/memory-type.js';
-import { planDailySummaries, planTopicSummaries,                      } from './cognitive/hierarchy.js';
+import { isHierarchySummary, planDailySummaries, planGlobalSummaries, planTopicSummaries,                      } from './cognitive/hierarchy.js';
 import { initialStrength, updateAfterUse } from './retrieval/retention.js';
 import { temporalBoost } from './cognitive/temporal.js';
 import { alignedDetailConflict,                            } from './cognitive/claims.js';
@@ -257,6 +257,7 @@ function isInside(parent        , child        )          {
                               
                                        
                                      
+                                        
                               
                              
           
@@ -435,6 +436,7 @@ function isInside(parent        , child        )          {
                              
                                       
                                     
+                                       
                              
                             
           
@@ -881,6 +883,7 @@ export function resolveConfig(config                    = {})                 {
                 enabled: config.cognitive?.hierarchy?.enabled ?? true,
                 minEpisodesPerDay: config.cognitive?.hierarchy?.minEpisodesPerDay ?? 3,
                 minDaysPerTopic: config.cognitive?.hierarchy?.minDaysPerTopic ?? 2,
+                minTopicsPerGlobal: config.cognitive?.hierarchy?.minTopicsPerGlobal ?? 2,
                 maxChars: config.cognitive?.hierarchy?.maxChars ?? 400,
                 maxDays: config.cognitive?.hierarchy?.maxDays ?? 30,
             },
@@ -1271,7 +1274,7 @@ export class LocalMemoryService                             {
     clearWorkingSet(sessionId = 'default')          {
         return this.workingSets.clear(sessionId);
     }
-    async consolidateHierarchy(scope         )                                                               {
+    async consolidateHierarchy(scope         )                                                                               {
         this.discoverScopes();
         const wanted = scope === undefined ? undefined : this.canonicalScope(scope);
         const now = Date.now();
@@ -1285,7 +1288,7 @@ export class LocalMemoryService                             {
                 if (retired.has(rec.id) || !isRecordVisible(rec, { now }))
                     continue;
                 const tags = (rec.tags ?? []).map((tag) => String(tag).toLowerCase());
-                if (tags.includes('daily') || tags.includes('topic'))
+                if (tags.includes('daily') || tags.includes('topic') || tags.includes('global'))
                     existing.add(rec.content);
                 records.push(rec                   );
             }
@@ -1318,6 +1321,7 @@ export class LocalMemoryService                             {
         }
         const topicPlans = planTopicSummaries(dailyPlans, { minDays: config.minDaysPerTopic, maxChars: config.maxChars, sensitiveTags })
             .filter((plan) => !existing.has(plan.content));
+        const topicIds           = [];
         for (const plan of topicPlans) {
             const sources = (plan.sourceIndexes ?? [])
                 .map((index) => created[index] ?? dailyIdByContent.get(dailyPlans[index]?.content ?? '') ?? '')
@@ -1332,10 +1336,30 @@ export class LocalMemoryService                             {
                 ...(sources.length > 0 ? { consolidatedFrom: sources } : {}),
             }         );
             created.push(record.id);
+            topicIds.push(record.id);
             for (const sourceId of sources)
                 this.links.add({ from: record.id, to: sourceId, relation: 'part_of' });
         }
-        return { created, daily: dailyPlans.length, topic: topicPlans.length };
+        const globalPlans = planGlobalSummaries(topicPlans, { minTopics: config.minTopicsPerGlobal, maxChars: config.maxChars, sensitiveTags })
+            .filter((plan) => !existing.has(plan.content));
+        for (const plan of globalPlans) {
+            const sources = (plan.sourceIndexes ?? [])
+                .map((index) => topicIds[index] ?? '')
+                .filter((id)               => id !== '');
+            const record = await this.save({
+                scope: plan.scope,
+                kind: plan.kind,
+                content: plan.content,
+                tags: plan.tags,
+                importance: plan.importance,
+                source: { origin: 'consolidation' },
+                ...(sources.length > 0 ? { consolidatedFrom: sources } : {}),
+            }         );
+            created.push(record.id);
+            for (const sourceId of sources)
+                this.links.add({ from: record.id, to: sourceId, relation: 'part_of' });
+        }
+        return { created, daily: dailyPlans.length, topic: topicPlans.length, global: globalPlans.length };
     }
 
     async abstractMemories(scope         )                                                           {
@@ -3001,6 +3025,8 @@ export class LocalMemoryService                             {
                     return false;
                 if (extra.validUntil !== undefined)
                     return false;
+                if (isHierarchySummary(rec))
+                    return false;
                 return true;
             });
             if (candidates.length < 2)
@@ -4551,6 +4577,8 @@ export class LocalMemoryService                             {
         for (const record of store.records.values()) {
             if (!isRecordVisible(record, { now }))
                 continue;
+            if (isHierarchySummary(record))
+                continue;
             neighbors.push({
                 id: record.id,
                 content: record.content,
@@ -4716,7 +4744,7 @@ export class LocalMemoryService                             {
         if (profileRaw !== undefined) {
             saveInput = { ...saveInput, profile: parseProfileField(profileRaw) };
         }
-        if (this.cfg.cognitive.arbiterEnabled) {
+        if (this.cfg.cognitive.arbiterEnabled && !isHierarchySummary(saveInput)) {
             try {
                 const decision = decideWrite({
                     content,
@@ -4874,12 +4902,14 @@ export class LocalMemoryService                             {
     }
             applyCognition(record              , vec              , retried = false)       {
         try {
+            if (isHierarchySummary(record))
+                return;
             const hits = this.store.findSimilar(vec, {
                 scope: record.scope,
                 minScore: this.cfg.cognitive.conflictMinSimilarity,
                 excludeIds: [record.id],
-                limit: 3,
-            });
+                limit: 10,
+            }).filter((hit) => !isHierarchySummary(hit.record)).slice(0, 3);
             if (hits.length === 0) {
                 if (!retried && !isTombstonedRecord(record)) {
                     const timer = setTimeout(() => this.applyCognition(record, vec, true), 300);

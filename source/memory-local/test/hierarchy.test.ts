@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { planDailySummaries, planTopicSummaries } from '../src/cognitive/hierarchy.ts';
+import { planDailySummaries, planGlobalSummaries, planTopicSummaries } from '../src/cognitive/hierarchy.ts';
 import { LocalMemoryService } from '../src/index.ts';
 const DAY = 86400000;
 test('hierarchy：同 scope 同日 episodic ≥3 条才出日摘要', () => {
@@ -77,4 +77,54 @@ test('hierarchy：主题摘要继承敏感标签并携带日摘要下标', () =>
     assert.ok(topics.length >= 1);
     assert.ok(topics[0]!.tags.includes('secret'), '任一成员敏感则主题摘要敏感');
     assert.deepEqual(topics[0]!.sourceIndexes, [0, 1], '主题摘要必须指向它的日摘要来源');
+});
+test('hierarchy：主题之上再生成全局摘要，保留主题下标与敏感标签', () => {
+    const topics = [
+        { scope: 'global', kind: 'fact' as const, content: '主题 · llama-server：覆盖 2 天 —— 本地嵌入', tags: ['topic', 'consolidated'], importance: 0.8, sourceIds: [] },
+        { scope: 'global', kind: 'fact' as const, content: '主题 · bge-m3：覆盖 2 天 —— 1024 维', tags: ['topic', 'consolidated', 'secret'], importance: 0.7, sourceIds: [] },
+    ];
+    const globals = planGlobalSummaries(topics, { minTopics: 2, maxChars: 200, sensitiveTags: ['secret'] });
+    assert.equal(globals.length, 1);
+    assert.ok(globals[0]!.content.startsWith('全局 · 覆盖 2 个主题'));
+    assert.deepEqual(globals[0]!.sourceIndexes, [0, 1]);
+    assert.ok(globals[0]!.tags.includes('global'));
+    assert.ok(globals[0]!.tags.includes('secret'), '全局摘要继承下级敏感标签');
+    assert.equal(planGlobalSummaries(topics.slice(0, 1), { minTopics: 2 }).length, 0);
+});
+test('hierarchy：重放生成日→主题→全局三层并可追溯 part_of', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hierarchy-global-'));
+    try {
+        const svc = new LocalMemoryService({
+            storeDir: dir,
+            scopes: { global: true },
+            retrieval: { vector: { enabled: false } },
+            cognitive: {
+                arbiter: { enabled: false },
+                hierarchy: { enabled: true, minEpisodesPerDay: 2, minDaysPerTopic: 2, minTopicsPerGlobal: 2 },
+            },
+        } as never);
+        const day1 = Date.now() - 2 * DAY;
+        const day2 = Date.now() - DAY;
+        for (const [content, validFrom] of [
+            ['llama-server 用 bge-m3 生成嵌入，pm2 负责进程管理', day1],
+            ['bge-m3 端口 8078，pm2 守护 llama-server', day1],
+            ['llama-server 重启后加载 bge-m3', day2],
+            ['pm2 管理 bge-m3 与 llama-server', day2],
+        ] as const)
+            await svc.save({ scope: 'global', kind: 'note', content, validFrom } as never);
+        await svc.runReplayPass({ force: true });
+        const records = await svc.list({ scopes: ['global'], limit: 100 });
+        const daily = records.filter((record) => (record.tags ?? []).includes('daily'));
+        const topics = records.filter((record) => (record.tags ?? []).includes('topic'));
+        const globals = records.filter((record) => (record.tags ?? []).includes('global'));
+        assert.equal(daily.length, 2);
+        assert.ok(topics.length >= 2);
+        assert.equal(globals.length, 1);
+        const links = svc.links.edges().filter(([from]) => from === globals[0]!.id);
+        assert.ok(links.length >= 2, '全局摘要应通过 part_of 指向主题摘要');
+        svc.flushSync();
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });
