@@ -39,6 +39,7 @@ function setup(options: {
     search?: (input: unknown) => Promise<unknown[]>;
     listSync?: (input: unknown) => unknown[];
     getByIds?: (ids: string[]) => unknown[];
+    recordOutcome?: (ids: readonly string[], quality: number) => { updated: number; ids: string[] };
     sessionState?: Record<string, unknown>;
     visibilityNotice?: {
         config: {
@@ -74,6 +75,7 @@ function setup(options: {
         supersededIds: () => [],
         search: options.search ?? (async () => []),
         getByIds: options.getByIds,
+        recordOutcome: options.recordOutcome,
         list: options.list ?? (async () => []),
         listSync: options.listSync ?? (() => []),
         attachInjectAudit: (_value: unknown) => { },
@@ -428,6 +430,7 @@ function fireMemoryGet(handlers: Map<string, (...args: any[]) => unknown>, optio
     text?: string;
     callId?: string;
     session?: unknown;
+    turn?: number;
 } = {}): void {
     const onEvent = handlers.get('session/event');
     assert.ok(onEvent);
@@ -439,6 +442,7 @@ function fireMemoryGet(handlers: Map<string, (...args: any[]) => unknown>, optio
             name: 'memory_get',
             callId,
             arguments: JSON.stringify({ ids: [MEM_GET_ID], ...(options.fields !== undefined ? { fields: options.fields } : {}) }),
+            ...(options.turn !== undefined ? { turn: options.turn } : {}),
         },
     });
     onEvent!(session, {
@@ -450,6 +454,7 @@ function fireMemoryGet(handlers: Map<string, (...args: any[]) => unknown>, optio
                 source: { callId },
                 content: [{ type: 'text', text: options.text ?? `[${MEM_GET_ID}] (全局/fact)\n完整正文` }],
             },
+            ...(options.turn !== undefined ? { turn: options.turn } : {}),
         },
     });
 }
@@ -749,4 +754,93 @@ test('使用反馈：注入过、随后被 memory_get 取用，只记审计，�
     assert.equal(calls.some((call) => call.opts?.trackUse === true), false, '取用记录由 memory_get 工具自身完成，插件不重复记');
     const usage = attached.current!.list().find((entry) => entry.stage === 'usage_recorded');
     assert.ok(usage, '审计里要有 usage_recorded');
+});
+test('自动结果反馈：任务结果正向反馈强化本轮记忆，重复反馈不重复更新', async () => {
+    const outcomes: Array<{ ids: string[]; quality: number }> = [];
+    const hit = { record: { ...record(MEM_GET_ID, '发布前检查 devcred 凭据', ['release']), updatedAt: 100 }, score: 0.9 };
+    const { handlers, attached } = setup({
+        settings: contentOnlySettings(),
+        search: async () => [hit],
+        recordOutcome: (ids, quality) => {
+            outcomes.push({ ids: [...ids], quality });
+            return { updated: ids.length, ids: [...ids] };
+        },
+    });
+    const decision = await runPreStep(handlers, undefined, { turn: 1, step: 1 }) as { messages: unknown[] };
+    assert.ok(decision.messages.length > 0, '先注入召回');
+    const onEvent = handlers.get('session/event');
+    assert.ok(onEvent);
+    onEvent!({ id: 's1' }, {
+        type: 'assistant/message',
+        data: { turn: 1, step: 1, message: { id: 'assistant-1', role: 'assistant', content: [{ type: 'text', text: '已完成' }] } },
+    });
+    const feedback = (): void => {
+        onEvent!({ id: 's1' }, {
+            type: 'feedback/message-put',
+            data: {
+                sessionId: 's1',
+                item: { messageId: 'assistant-1', rating: 'positive', category: 'task-result' },
+            },
+        });
+    };
+    feedback();
+    assert.deepEqual(outcomes, [{ ids: [MEM_GET_ID], quality: 4 }]);
+    assert.ok(attached.current!.list().some((entry) => entry.stage === 'outcome_recorded'), '记录结果反馈审计');
+    feedback();
+    assert.equal(outcomes.length, 1, '同一条消息的反馈只更新一次');
+});
+test('自动结果反馈：负向任务结果只惩罚实际取用的记忆（摘要取用也计入）', async () => {
+    const outcomes: Array<{ ids: string[]; quality: number }> = [];
+    const hit = { record: { ...record(MEM_GET_ID, '发布前检查 devcred 凭据', ['release']), updatedAt: 100 }, score: 0.9 };
+    const { handlers } = setup({
+        settings: contentOnlySettings(),
+        search: async () => [hit],
+        recordOutcome: (ids, quality) => {
+            outcomes.push({ ids: [...ids], quality });
+            return { updated: ids.length, ids: [...ids] };
+        },
+    });
+    await runPreStep(handlers, undefined, { turn: 1, step: 1 });
+    const onEvent = handlers.get('session/event');
+    assert.ok(onEvent);
+    onEvent!({ id: 's1' }, {
+        type: 'assistant/message',
+        data: { turn: 1, step: 1, message: { id: 'assistant-2', role: 'assistant', content: [{ type: 'text', text: '已完成' }] } },
+    });
+    fireMemoryGet(handlers, { turn: 1, fields: ['summary'] });
+    onEvent!({ id: 's1' }, {
+        type: 'feedback/message-put',
+        data: {
+            sessionId: 's1',
+            item: { messageId: 'assistant-2', rating: 'negative', category: 'task-result' },
+        },
+    });
+    assert.deepEqual(outcomes, [{ ids: [MEM_GET_ID], quality: 1 }]);
+});
+test('自动结果反馈：无取用证据的负向反馈不惩罚注入记忆', async () => {
+    const outcomes: Array<{ ids: string[]; quality: number }> = [];
+    const hit = { record: { ...record(MEM_GET_ID, '发布前检查 devcred 凭据', ['release']), updatedAt: 100 }, score: 0.9 };
+    const { handlers } = setup({
+        settings: contentOnlySettings(),
+        search: async () => [hit],
+        recordOutcome: (ids, quality) => {
+            outcomes.push({ ids: [...ids], quality });
+            return { updated: ids.length, ids: [...ids] };
+        },
+    });
+    await runPreStep(handlers, undefined, { turn: 1, step: 1 });
+    const onEvent = handlers.get('session/event');
+    assert.ok(onEvent);
+    onEvent!({ id: 's1' }, {
+        type: 'assistant/message',
+        data: { turn: 1, step: 1, message: { id: 'assistant-3', role: 'assistant', content: [{ type: 'text', text: '已完成' }] } },
+    });
+    onEvent!({ id: 's1' }, {
+        type: 'feedback/message-put',
+        data: {
+            sessionId: 's1',
+            item: { messageId: 'assistant-3', rating: 'negative', category: 'task-result', note: '这个结果不好' },
+        },
+    });
+    assert.equal(outcomes.length, 0);
 });

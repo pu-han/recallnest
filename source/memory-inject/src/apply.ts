@@ -89,6 +89,7 @@ interface MemoryWithInject { [key: string]: any;
         }>;
         warnings: string[];
     };
+    recordOutcome?(ids: readonly string[], quality: number): { updated: number; ids: string[] };
 }
 const NUDGE_TEXT = '上一轮若产生了可复用的结论（决策、踩坑、流程、口径），先 memory_save 记一条再继续；' +
     '不确定是否该长期保留的，用 memory_save(candidate:true) 放进待确认（默认不检索/不注入，用户批准后才生效）；' +
@@ -281,7 +282,23 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
     }>();
     const memoryGetCalls = new Map<string, boolean>();
     const injectedBySession = new CappedMap<string, Set<string>>(500);
-    const noteInjected = (sessionId: string, ids: readonly string[]): void => {
+    const injectedByTurn = new CappedMap<string, Set<string>>(1000);
+    const usedByTurn = new CappedMap<string, Set<string>>(1000);
+    const assistantTurns = new CappedMap<string, number>(2000);
+    const feedbackApplied = new CappedMap<string, string>(2000);
+    const addTurnIds = (target: CappedMap<string, Set<string>>, sessionId: string, turn: number, ids: readonly string[]): void => {
+        if (ids.length === 0)
+            return;
+        const key = `${sessionId}|${turn}`;
+        let set = target.get(key);
+        if (set === undefined) {
+            set = new Set();
+            target.set(key, set);
+        }
+        for (const id of ids)
+            set.add(id);
+    };
+    const noteInjected = (sessionId: string, ids: readonly string[], turn?: number): void => {
         if (ids.length === 0)
             return;
         let set = injectedBySession.get(sessionId);
@@ -291,6 +308,12 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
         }
         for (const id of ids)
             set.add(id);
+        if (turn !== undefined)
+            addTurnIds(injectedByTurn, sessionId, turn, ids);
+    };
+    const noteUsed = (sessionId: string, ids: readonly string[], turn: number | undefined): void => {
+        if (turn !== undefined)
+            addTurnIds(usedByTurn, sessionId, turn, ids);
     };
     const memorySaveCalls = new Set<string>();
     const sessionScopes = new CappedMap<string, string[]>(500);
@@ -541,6 +564,66 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
             });
         }
         catch (error) { noteError("source/memory-inject/src/apply.ts", error); }
+    };
+    const handleMessageFeedback = (sessionId: string, data: Record<string, unknown>, memory: MemoryWithInject): void => {
+        const item = data.item as {
+            messageId?: unknown;
+            rating?: unknown;
+            category?: unknown;
+            note?: unknown;
+        } | undefined;
+        const messageId = typeof item?.messageId === 'string' ? item.messageId : undefined;
+        const rating = item?.rating === 'positive' || item?.rating === 'negative' ? item.rating : undefined;
+        if (messageId === undefined || rating === undefined)
+            return;
+        const category = typeof item?.category === 'string' ? item.category : undefined;
+        if (category !== undefined && category !== 'task-result' && category !== 'instruction-following')
+            return;
+        const messageKey = `${sessionId}|${messageId}`;
+        if (feedbackApplied.has(messageKey))
+            return;
+        const turn = assistantTurns.get(messageKey);
+        if (turn === undefined)
+            return;
+        const turnKey = `${sessionId}|${turn}`;
+        const used = usedByTurn.get(turnKey);
+        const injected = injectedByTurn.get(turnKey);
+        const ids = new Set<string>();
+        if (rating === 'positive') {
+            for (const id of used ?? [])
+                ids.add(id);
+            for (const id of injected ?? [])
+                ids.add(id);
+        }
+        else {
+            for (const id of used ?? [])
+                ids.add(id);
+            const note = typeof item?.note === 'string' ? item.note : '';
+            if (ids.size === 0 && /(?:记忆|记错|记混|忘记|忘了|没记住|memory|forgot|remember)/i.test(note)) {
+                for (const id of injected ?? [])
+                    ids.add(id);
+            }
+        }
+        if (ids.size === 0)
+            return;
+        if (typeof memory.recordOutcome !== 'function')
+            return;
+        const list = [...ids].slice(0, 50);
+        const quality = rating === 'positive'
+            ? (category === 'task-result' ? 4 : 3)
+            : (category === 'task-result' ? 1 : 2);
+        memory.recordOutcome(list, quality);
+        feedbackApplied.set(messageKey, rating);
+        recordAudit({
+            kind: 'lifecycle',
+            channel: 'lifecycle',
+            stage: 'outcome_recorded',
+            outcome: 'success',
+            reasonCode: rating === 'positive' ? 'feedback_positive' : 'feedback_negative',
+            trigger: 'feedback',
+            sessionId,
+            selected: { contentIds: list, hintIds: [], count: list.length },
+        });
     };
     const rememberProcedureTool = (sessionId: string, tool: string): void => {
         const recent = procedureTools.get(sessionId) ?? [];
@@ -1308,6 +1391,15 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                     const text = conversationTextOf(event, type === 'assistant/message');
                     if (text !== undefined)
                         recordConversationText(sessionId, type === 'assistant/message' ? 'assistant' : 'user', text);
+                    if (type === 'assistant/message') {
+                        const message = data.message as {
+                            id?: unknown;
+                        } | undefined;
+                        const messageId = typeof message?.id === 'string' ? message.id : undefined;
+                        const turn = typeof data.turn === 'number' ? data.turn : undefined;
+                        if (messageId !== undefined && turn !== undefined)
+                            assistantTurns.set(`${sessionId}|${messageId}`, turn);
+                    }
                 }
                 if (type === 'turn/end')
                     scheduleExtraction(sessionId, workspaceOf(session));
@@ -1357,13 +1449,16 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                         };
                     } | undefined)?.source?.callId;
                     if (typeof callId === 'string') {
-                        const takesContent = memoryGetCalls.get(callId);
+                        const memoryGetCall = memoryGetCalls.get(callId);
                         memoryGetCalls.delete(callId);
                         const isError = toolResultFailure(event).isError;
-                        if (takesContent === true && memory !== undefined && !isError) {
-                            markMemoryGetContent(sessionId, memory, event);
+                        if (memoryGetCall !== undefined && memory !== undefined && !isError) {
+                            const turn = typeof data.turn === 'number' ? data.turn : undefined;
+                            if (memoryGetCall)
+                                markMemoryGetContent(sessionId, memory, event);
+                            noteUsed(sessionId, memoryGetResultIds(event), turn);
                         }
-                        else if (memorySaveCalls.delete(callId) && memory !== undefined && !isError) {
+                        if (memorySaveCalls.delete(callId) && memory !== undefined && !isError) {
                             const turn = typeof data.turn === 'number' ? data.turn : undefined;
                             const step = typeof data.step === 'number' ? data.step : undefined;
                             markMemorySaveContent(sessionId, memory, event, {
@@ -1373,6 +1468,11 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                             });
                         }
                     }
+                }
+                if (type === 'feedback/message-put') {
+                    if (memory !== undefined)
+                        handleMessageFeedback(sessionId, data, memory);
+                    return;
                 }
                 const settings = enabled ? settingsOf() : undefined;
                 const auto = settings?.autoRecall;
@@ -1762,7 +1862,7 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                     parts.push(delta.text);
                     messageChannels.add('rules_delta');
                     if (sessionId !== undefined && delta.injectedEntries !== undefined)
-                        noteInjected(sessionId, delta.injectedEntries.map((entry) => entry.id));
+                        noteInjected(sessionId, delta.injectedEntries.map((entry) => entry.id), turn);
                     if (sessionId !== undefined && delta.injectedEntries !== undefined) {
                         injectionState.markContent(sessionId, delta.injectedEntries);
                     }
@@ -1829,7 +1929,7 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                 if (sessionId !== undefined) {
                     injectionState.markContent(sessionId, digestStats.bodyEntries);
                     injectionState.markHint(sessionId, digestStats.hintEntries);
-                    noteInjected(sessionId, [...digestStats.bodyEntries, ...digestStats.hintEntries].map((entry) => entry.id));
+                    noteInjected(sessionId, [...digestStats.bodyEntries, ...digestStats.hintEntries].map((entry) => entry.id), turn);
                 }
                 parts.push(outcome.value.text);
                 messageChannels.add('digest');
@@ -1911,7 +2011,7 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                         rulesCache.set(sessionId, { at: Date.now(), scopes: promptScopes, render: rendered.render });
                     if (sessionId !== undefined && rendered.render.stats.injectedEntries.length > 0) {
                         injectionState.markContent(sessionId, rendered.render.stats.injectedEntries);
-                        noteInjected(sessionId, rendered.render.stats.injectedEntries.map((entry) => entry.id));
+                        noteInjected(sessionId, rendered.render.stats.injectedEntries.map((entry) => entry.id), turn);
                     }
                     const rulesStats = rendered.render.stats;
                     const rulesOutcome = rulesStats.candidates === 0 ? 'skipped' : rulesStats.injected === 0 ? 'partial' : 'success';
@@ -2001,7 +2101,7 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
                 parts.push(recall.text);
                 messageChannels.add('recall');
                 if (sessionId !== undefined) {
-                    noteInjected(sessionId, recall.ids);
+                    noteInjected(sessionId, recall.ids, turn);
                     if (recall.ids.length > 0 && typeof memory.setWorkingSet === 'function') {
                         try {
                             const previous = typeof memory.workingSetIds === 'function'

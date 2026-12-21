@@ -323,6 +323,9 @@ export class CordisMemoryService extends Service {
      )                 {
         return this.impl.getByIds(ids, opts ?? {});
     }
+    recordOutcome(ids                   , quality = 3)                                     {
+        return this.impl.recordOutcome(ids, quality);
+    }
     createRecord(input                                                   )                        {
         return this.impl.createRecord(input);
     }

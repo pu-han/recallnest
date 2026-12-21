@@ -7622,6 +7622,51 @@ export class LocalMemoryService                             {
         }
         return out;
     }
+    recordOutcome(ids                   , quality = 3)                                     {
+        const wanted = new Set(ids.filter((id)               => typeof id === 'string' && id !== ''));
+        if (wanted.size === 0)
+            return { updated: 0, ids: [] };
+        this.discoverScopes();
+        const archived = this.archivedScopeKeys();
+        const now = Date.now();
+        const q = Math.min(5, Math.max(1, typeof quality === 'number' && Number.isFinite(quality) ? quality : 3));
+        const updatedIds           = [];
+        for (const s of this.store.allScopes()) {
+            if (archived.has(s.scope))
+                continue;
+            for (const rec of s.records.values()) {
+                if (!wanted.has(rec.id) || updatedIds.includes(rec.id))
+                    continue;
+                if (!isRecordVisible(rec, { now }))
+                    continue;
+                try {
+                    const next = updateAfterUse({
+                        stability: (rec     
+                                               
+                         ).stability,
+                        difficulty: (rec     
+                                                
+                         ).difficulty,
+                        utility: (rec     
+                                             
+                         ).utility,
+                        useCount: (rec     
+                                              
+                         ).useCount,
+                        lastUsedAt: (rec     
+                                                
+                         ).lastUsedAt,
+                    }, q, now);
+                    this.store.updateMetrics(rec.id, next);
+                    updatedIds.push(rec.id);
+                }
+                catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            }
+        }
+        if (updatedIds.length > 0)
+            this.store.scheduleFlush();
+        return { updated: updatedIds.length, ids: updatedIds };
+    }
     async createRecord(input   
                        
                       

@@ -36,6 +36,34 @@ test('memory_get 触发取用反馈：utility / useCount / stability 都会增�
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('recordOutcome：按质量直接更新 FSRS，未知 id 安全忽略', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-magic-outcome-'));
+    const svc = makeService(dir);
+    try {
+        const helpful = await svc.save({ scope: SCOPE, kind: 'note', content: '帮助完成任务的记忆 A' });
+        const corrected = await svc.save({ scope: SCOPE, kind: 'note', content: '被用户纠正的记忆 B' });
+        const result = svc.recordOutcome([helpful.id], 4);
+        assert.deepEqual(result, { updated: 1, ids: [helpful.id] });
+        const hi = svc.store.peek(SCOPE)!.records.get(helpful.id) as {
+            utility?: number;
+            useCount?: number;
+        };
+        assert.equal(hi.useCount, 1);
+        assert.ok((hi.utility ?? 0) > 0);
+        svc.recordOutcome([corrected.id], 1);
+        const lo = svc.store.peek(SCOPE)!.records.get(corrected.id) as {
+            utility?: number;
+            useCount?: number;
+        };
+        assert.equal(lo.useCount ?? 0, 0, 'quality=1 不计为成功使用');
+        assert.ok((lo.utility ?? 0) < (hi.utility ?? 0));
+        assert.equal(svc.recordOutcome(['missing-id'], 4).updated, 0);
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 test('强度排序：同等相关度下，被取用过的记忆排在未被取用的前面', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-magic-strength-'));
     const svc = makeService(dir);

@@ -323,6 +323,9 @@ export class CordisMemoryService extends Service {
     }): MemoryRecord[] {
         return this.impl.getByIds(ids, opts ?? {});
     }
+    recordOutcome(ids: readonly string[], quality = 3): { updated: number; ids: string[] } {
+        return this.impl.recordOutcome(ids, quality);
+    }
     createRecord(input: Parameters<LocalMemoryService['createRecord']>[0]): Promise<MemoryRecord> {
         return this.impl.createRecord(input);
     }

@@ -7622,6 +7622,51 @@ export class LocalMemoryService implements MemoryServiceApi {
         }
         return out;
     }
+    recordOutcome(ids: readonly string[], quality = 3): { updated: number; ids: string[] } {
+        const wanted = new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''));
+        if (wanted.size === 0)
+            return { updated: 0, ids: [] };
+        this.discoverScopes();
+        const archived = this.archivedScopeKeys();
+        const now = Date.now();
+        const q = Math.min(5, Math.max(1, typeof quality === 'number' && Number.isFinite(quality) ? quality : 3));
+        const updatedIds: string[] = [];
+        for (const s of this.store.allScopes()) {
+            if (archived.has(s.scope))
+                continue;
+            for (const rec of s.records.values()) {
+                if (!wanted.has(rec.id) || updatedIds.includes(rec.id))
+                    continue;
+                if (!isRecordVisible(rec, { now }))
+                    continue;
+                try {
+                    const next = updateAfterUse({
+                        stability: (rec as {
+                            stability?: number;
+                        }).stability,
+                        difficulty: (rec as {
+                            difficulty?: number;
+                        }).difficulty,
+                        utility: (rec as {
+                            utility?: number;
+                        }).utility,
+                        useCount: (rec as {
+                            useCount?: number;
+                        }).useCount,
+                        lastUsedAt: (rec as {
+                            lastUsedAt?: number;
+                        }).lastUsedAt,
+                    }, q, now);
+                    this.store.updateMetrics(rec.id, next);
+                    updatedIds.push(rec.id);
+                }
+                catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            }
+        }
+        if (updatedIds.length > 0)
+            this.store.scheduleFlush();
+        return { updated: updatedIds.length, ids: updatedIds };
+    }
     async createRecord(input: {
         scope?: string;
         kind?: string;
