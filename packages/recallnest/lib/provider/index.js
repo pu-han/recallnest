@@ -1596,6 +1596,8 @@ export class LocalMemoryService                             {
             embedServerReady = false;
             embedServerWarmSince                = null;
             warmSkipLogged = false;
+            vectorIdentityGeneration = 0;
+            vectorRebuildPending = false;
             lastSearchModeValue                                = 'none';
             queryEmbedChain                = Promise.resolve();
             docEmbedInFlight = 0;
@@ -2471,6 +2473,10 @@ export class LocalMemoryService                             {
         })().catch(() => { }).finally(() => {
             this.refreshCapabilities('vector:service');
             void this.probeCapabilities(true).catch(() => { });
+            if (this.vectorRebuildPending) {
+                this.vectorRebuildPending = false;
+                void this.retryPendingEmbeds().catch(() => { });
+            }
         });
     }
             async applyPortFallback()                {
@@ -2932,7 +2938,75 @@ export class LocalMemoryService                             {
         this.hardwareAt = now;
         return hw;
     }
-            applyModelSelection(override               )                         {
+            vectorIdentityKey()         {
+        return `${this.cfg.vector.model}\u0000${this.cfg.vector.dims}\u0000${this.cfg.vector.pooling}`;
+    }
+            handleVectorIdentityChange(previous        )   
+                                 
+                        
+      {
+        const next = this.vectorIdentityKey();
+        this.store.setVecIdentity(this.cfg.vector.model, this.cfg.vector.dims, this.cfg.vector.pooling);
+        this.embedCache?.setIdentity({
+            model: this.cfg.vector.model,
+            dims: this.cfg.vector.dims,
+            ...(this.cfg.vector.pooling !== undefined && this.cfg.vector.pooling !== 'auto' ? { pooling: this.cfg.vector.pooling } : {}),
+        });
+        if (next === previous) {
+            this.refreshCapabilities('vector:model');
+            return { identityChanged: false, cleared: 0 };
+        }
+        this.vectorIdentityGeneration += 1;
+        try {
+            this.embedServer?.stop();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts:model-switch", error); }
+        this.embedServer = null;
+        this.embedKeepAlive?.stop();
+        this.embedKeepAlive = null;
+        this.docEmbedQueue.clear();
+        this.embedServerReady = false;
+        this.embedServerWarmSince = null;
+        this.warmSkipLogged = false;
+        this.embed = this.createEmbed();
+        this.embedCache?.setIdentity({
+            model: this.cfg.vector.model,
+            dims: this.cfg.vector.dims,
+            ...(this.cfg.vector.pooling !== undefined && this.cfg.vector.pooling !== 'auto' ? { pooling: this.cfg.vector.pooling } : {}),
+        });
+        this.discoverScopes();
+        let cleared = 0;
+        for (const scopeStore of this.store.allScopes()) {
+            cleared += scopeStore.vectors.size;
+            scopeStore.vectors.clear();
+            scopeStore.embedPending.clear();
+            for (const id of scopeStore.records.keys())
+                scopeStore.embedPending.add(id);
+            scopeStore.vectorsDirty = true;
+        }
+        this.annIndexes.clear();
+        this.store.scheduleFlush();
+        this.vectorRebuildPending = true;
+        this.recordPanelAction('vector:identity-change', {
+            from: previous,
+            to: next,
+            clearedRecords: cleared,
+            generation: this.vectorIdentityGeneration,
+        });
+        this.refreshCapabilities('vector:model');
+        if (this.cfg.vector.enabled && this.cfg.vector.configured && this.cfg.vector.provider !== 'local')
+            void this.retryPendingEmbeds().catch(() => { });
+        return { identityChanged: true, cleared };
+    }
+            applyModelSelection(override               )   
+                                       
+                      
+                     
+                             
+                                 
+                        
+      {
+        const previous = this.vectorIdentityKey();
         const synthetic                    = override.custom !== undefined
             ? { customModel: override.custom }
             : { ...(override.preset !== undefined ? { preset: override.preset } : {}), ...(override.variant !== undefined ? { variant: override.variant } : {}) };
@@ -2959,8 +3033,35 @@ export class LocalMemoryService                             {
             ...(override.custom !== undefined ? { customModel: override.custom } : {}),
             ...(override.flavor !== undefined ? { flavor: override.flavor } : {}),
         });
-        this.refreshCapabilities('vector:model');
-        return cfg.flavor;
+        const change = this.handleVectorIdentityChange(previous);
+        return {
+            flavor: cfg.flavor,
+            model: cfg.model,
+            dims: cfg.dims,
+            pooling: cfg.pooling,
+            ...change,
+        };
+    }
+    selectVectorModel(override                = {})   
+                 
+                      
+                     
+                             
+                                 
+                        
+      {
+        const result = this.applyModelSelection(override);
+        const model = this.cfg.vector.installModel;
+        if (detectInstalled(this.cfg.vector.installRoot, model.file, this.systemRuntimeOptions()))
+            this.adoptInstalledBackend();
+        return {
+            ok: true,
+            model: result.model,
+            dims: result.dims,
+            pooling: result.pooling,
+            identityChanged: result.identityChanged,
+            cleared: result.cleared,
+        };
     }
             bootstrapVectorBackend()       {
         if (process.env.NODE_TEST_CONTEXT !== undefined)
@@ -3132,7 +3233,7 @@ export class LocalMemoryService                             {
         });
     }
     installVectorBackend(override                = {})       {
-        const flavor = this.applyModelSelection(override);
+        const { flavor } = this.applyModelSelection(override);
         const model = this.cfg.vector.installModel;
         if (detectInstalled(this.cfg.vector.installRoot, model.file, this.systemRuntimeOptions())) {
             this.adoptInstalledBackend();
@@ -5335,6 +5436,7 @@ export class LocalMemoryService                             {
             return;
         const s = this.store.scope(record.scope);
         const text = `${this.cfg.vector.documentPrefix ?? ''}${record.content}`;
+        const generation = this.vectorIdentityGeneration;
         const cached = this.embedCache?.getDocument(text) ?? null;
         if (cached !== null) {
             s.appendVector(record.id, cached);
@@ -5343,6 +5445,10 @@ export class LocalMemoryService                             {
             return;
         }
         const vec = await this.docEmbedQueue.add(text, this.cfg.vector.writeTimeoutMs).catch(() => null);
+        if (generation !== this.vectorIdentityGeneration) {
+            s.embedPending.add(record.id);
+            return;
+        }
         if (vec) {
             const normalized = normalizeInPlace(vec);
             s.appendVector(record.id, normalized);
@@ -5456,6 +5562,7 @@ export class LocalMemoryService                             {
         if (!this.embed.isHealthy)
             return 0;
         let done = 0;
+        const generation = this.vectorIdentityGeneration;
         for (const s of this.store.allScopes()) {
             if (s.embedPending.size === 0)
                 continue;
@@ -5480,6 +5587,8 @@ export class LocalMemoryService                             {
                 ? this.embed.embedBatch(texts, undefined, { timeoutMs: this.cfg.vector.backfillTimeoutMs })
                 : this.embed.embed(texts, undefined, { timeoutMs: this.cfg.vector.backfillTimeoutMs }))).catch(() => null);
             if (vecs === null)
+                return done;
+            if (generation !== this.vectorIdentityGeneration)
                 return done;
             for (let i = 0; i < valid.length; i++) {
                 const vector = vecs[i];
