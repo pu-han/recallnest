@@ -74,6 +74,7 @@ import { HnswLiteIndex, createAnnIndex, shouldUseAnn,                           
 import { analyzeQuery, entityBoost, intentBoost } from './retrieval/query-understanding.js';
 import { planAbstractions,                      } from './cognitive/abstract.js';
 import { emptyStats, updateStats, weightsFromStats,                                                           } from './retrieval/fusion-learner.js';
+import { appendDualProcessObservations, computeDualProcessStats, DUAL_PROCESS_TRACE_TTL_MS, normalizeDualProcessObservations,                                                                            } from './retrieval/dual-process-learner.js';
 import { EmbedKeepAlive } from './embed.js';
 import { MemoryEventBus } from './events.js';
 import { spawn } from 'node:child_process';
@@ -197,6 +198,7 @@ function isInside(parent        , child        )          {
                               
                                  
                                    
+                               
           
                      
                               
@@ -411,6 +413,7 @@ function isInside(parent        , child        )          {
                          
                             
                               
+                          
       
                                
                           
@@ -895,6 +898,7 @@ export function resolveConfig(config                    = {})                 {
             enabled: config.retrieval?.dualProcess?.enabled ?? true,
             minCoverage: Math.min(1, Math.max(0.5, config.retrieval?.dualProcess?.minCoverage ?? 0.9)),
             minCandidates: Math.max(1, Math.floor(config.retrieval?.dualProcess?.minCandidates ?? 1)),
+            adaptive: config.retrieval?.dualProcess?.adaptive ?? true,
         },
         cognitive: {
             hierarchy: {
@@ -1234,6 +1238,58 @@ export class LocalMemoryService                             {
         }
         catch (error) { noteError('source/memory-local/src/index.ts:fusion-save', error); }
     }
+            dualProcessStatsFile()         {
+        return join(this.cfg.storeDir, 'dual-process-stats.json');
+    }
+            ensureDualProcessStats()       {
+        if (this.dualProcessStatsLoaded)
+            return;
+        this.dualProcessStatsLoaded = true;
+        const file = this.dualProcessStatsFile();
+        if (!existsSync(file))
+            return;
+        try {
+            const raw = JSON.parse(readFileSync(file, 'utf8'))     
+                                       
+             ;
+            this.dualProcessObservations = normalizeDualProcessObservations(raw.observations, Date.now());
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:dual-process-load', error); }
+    }
+            persistDualProcessStats()       {
+        try {
+            mkdirSync(dirname(this.dualProcessStatsFile()), { recursive: true });
+            writeFileSync(this.dualProcessStatsFile(), `${JSON.stringify({ version: 1, observations: this.dualProcessObservations, updatedAt: Date.now() }, null, 2)}\n`, 'utf8');
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:dual-process-save', error); }
+    }
+    dualProcessStats(now = Date.now())                   {
+        this.ensureDualProcessStats();
+        return computeDualProcessStats(this.dualProcessObservations, this.cfg.dualProcess.minCoverage, now);
+    }
+            effectiveDualProcessMinCoverage(now        )         {
+        if (!this.cfg.dualProcess.adaptive)
+            return this.cfg.dualProcess.minCoverage;
+        return this.dualProcessStats(now).effectiveMinCoverage;
+    }
+            rememberDualProcessPaths(ids                   , path                   , at        )       {
+        if (!this.cfg.dualProcess.enabled || !this.cfg.dualProcess.adaptive || !this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return;
+        if (ids.length === 0)
+            return;
+        for (const [id, entry] of this.dualProcessTrace) {
+            if (at - entry.at > DUAL_PROCESS_TRACE_TTL_MS)
+                this.dualProcessTrace.delete(id);
+        }
+        for (const id of ids)
+            this.dualProcessTrace.set(id, { path, at });
+        while (this.dualProcessTrace.size > 5000) {
+            const first = this.dualProcessTrace.keys().next();
+            if (first.done === true)
+                break;
+            this.dualProcessTrace.delete(first.value);
+        }
+    }
     async runReplayPass(options                                                     = {})                                                                                                                  {
         const now = options.now ?? Date.now();
         const interval = 24 * 3600 * 1000;
@@ -1558,6 +1614,12 @@ export class LocalMemoryService                             {
       ();
             annBuilding = new Set        ();
             fusionStats                                      = emptyStats();
+            dualProcessObservations                           = [];
+            dualProcessStatsLoaded = false;
+            dualProcessTrace = new Map          
+                                
+                   
+      ();
             lastSearchRanks = new Map                                                ();
                      associations                  ;
             structuredGraphSeen = false;
@@ -5352,10 +5414,13 @@ export class LocalMemoryService                             {
         }
         const fastLexical = [...candidates.values()].filter((c) => typeof c.lexRatio === 'number');
         const fastTop = fastLexical.reduce((best, c) => Math.max(best, c.lexRatio ?? 0), 0);
+        const dualProcessThreshold = this.cfg.dualProcess.enabled
+            ? this.effectiveDualProcessMinCoverage(now)
+            : this.cfg.dualProcess.minCoverage;
         const dualFast = shapingEnabled && this.cfg.dualProcess.enabled
             && asOf === undefined
             && fastLexical.length >= this.cfg.dualProcess.minCandidates
-            && fastTop >= this.cfg.dualProcess.minCoverage;
+            && fastTop >= dualProcessThreshold;
         if (dualFast)
             allowVector = false;
         const warmElapsed = this.embedServerWarmSince === null ? 0 : Date.now() - this.embedServerWarmSince;
@@ -6354,6 +6419,8 @@ export class LocalMemoryService                             {
             for (const hit of hits)
                 this.store.touch(hit.record);
         const recalled = hits.slice(0, topK);
+        if (shapingEnabled && asOf === undefined)
+            this.rememberDualProcessPaths(recalled.map((hit) => hit.record.id), dualFast ? 'fast' : 'slow', now);
         if (internal.touch !== false && asOf === undefined && recalled.length > 1)
             this.associations.strengthen(recalled.map((hit) => hit.record.id), 0.1, now);
         const graphExpandedHits = recalled.filter((hit) => candidates.get(hit.record.id)?.graphExpanded === true).length;
@@ -7916,6 +7983,7 @@ export class LocalMemoryService                             {
         const now = Date.now();
         const q = Math.min(5, Math.max(1, typeof quality === 'number' && Number.isFinite(quality) ? quality : 3));
         const updatedIds           = [];
+        const observations                           = [];
         for (const s of this.store.allScopes()) {
             if (archived.has(s.scope))
                 continue;
@@ -7944,9 +8012,20 @@ export class LocalMemoryService                             {
                     }, q, now);
                     this.store.updateMetrics(rec.id, next);
                     updatedIds.push(rec.id);
+                    const trace = this.dualProcessTrace.get(rec.id);
+                    if (trace !== undefined) {
+                        if (this.cfg.dualProcess.enabled && this.cfg.dualProcess.adaptive && now - trace.at <= DUAL_PROCESS_TRACE_TTL_MS)
+                            observations.push({ path: trace.path, quality: q, at: now });
+                        this.dualProcessTrace.delete(rec.id);
+                    }
                 }
                 catch (error) { noteError("source/memory-local/src/index.ts", error); }
             }
+        }
+        if (observations.length > 0) {
+            this.ensureDualProcessStats();
+            this.dualProcessObservations = appendDualProcessObservations(this.dualProcessObservations, observations, now);
+            this.persistDualProcessStats();
         }
         if (updatedIds.length > 0)
             this.store.scheduleFlush();
