@@ -1,29 +1,21 @@
 import { readLlmText } from './llm-output.ts';
+import { INJECT_TUNABLE_SPECS } from '../../memory-local/src/kernel.ts';
 export interface TuneFieldSpec {
     min: number;
     max: number;
     integer?: boolean;
     reasonHint?: string;
 }
-export const TUNE_SPEC: Readonly<Record<string, TuneFieldSpec>> = {
-    'recall.topK': { min: 1, max: 20, integer: true, reasonHint: '每次召回注入的条数' },
-    'recall.tokenBudget': { min: 50, max: 4000, integer: true, reasonHint: '召回块 token 预算' },
-    'digest.topK': { min: 1, max: 30, integer: true, reasonHint: '会话摘要最多条数' },
-    'digest.tokenBudget': { min: 50, max: 4000, integer: true, reasonHint: '摘要正文 token 预算' },
-    'digest.hintBudget': { min: 30, max: 1000, integer: true, reasonHint: '摘要标签索引预算' },
-    'digest.hintMaxItems': { min: 1, max: 30, integer: true, reasonHint: '摘要标签索引条数' },
-    'impression.chars': { min: 40, max: 800, integer: true, reasonHint: '每条印象字数' },
-    'procedures.maxItems': { min: 1, max: 30, integer: true, reasonHint: '流程类记忆注入条数' },
-    'procedures.tokenBudget': { min: 50, max: 4000, integer: true, reasonHint: '流程类记忆 token 预算' },
-    'rules.maxItems': { min: 1, max: 40, integer: true, reasonHint: '规则注入条数' },
-    'rules.tokenBudget': { min: 50, max: 4000, integer: true, reasonHint: '规则注入 token 预算' },
-    'autoRecall.maxQueryChars': { min: 40, max: 500, integer: true, reasonHint: '自动召回查询截断长度' },
-    'state.ttlMs': { min: 60000, max: 365 * 86400000, integer: true, reasonHint: 'state 类记忆默认有效期(毫秒)' },
-    'extract.maxItems': { min: 1, max: 10, integer: true, reasonHint: '每轮最多抽取候选数' },
-    'extract.minChars': { min: 100, max: 5000, integer: true, reasonHint: '触发抽取的最小对话字数' },
-    'extract.maxPerDay': { min: 1, max: 200, integer: true, reasonHint: '每日抽取调用上限' },
-    'graph.weight': { min: 0.2, max: 1.5, reasonHint: '图通道融合权重(可两位小数)' },
-};
+export const TUNE_SPEC: Readonly<Record<string, TuneFieldSpec>> = Object.fromEntries(
+    INJECT_TUNABLE_SPECS
+        .filter((spec) => spec.kind === 'number' && spec.aiTunable && spec.min !== undefined && spec.max !== undefined)
+        .map((spec) => [spec.path, {
+            min: spec.min!,
+            max: spec.max!,
+            ...(spec.integer === true ? { integer: true } : {}),
+            ...(spec.label !== '' ? { reasonHint: spec.label } : {}),
+        }]),
+) as Record<string, TuneFieldSpec>;
 export const TUNE_SYSTEM_PROMPT = [
     '你是记忆系统的自动调参器。根据当前设置、健康报告、审计统计与候选积压，提出少量参数调整。',
     '目标：提高相关记忆的命中与质量、减少注入噪音、控制 token 成本与抽取调用。',

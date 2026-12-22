@@ -22,6 +22,7 @@ import { DEFAULT_HOOK_SETTINGS, HookStore, hashHookCode, hookNeedsApproval, runH
 import { authorize as authorizeAccess,                                                              } from './authorize.js';
 import { MAX_SCOPE_DESCRIPTION_CHARS, ScopeMetaStore, pruneEmptySessionScopes,                                   } from './scope-meta.js';
 import { mergeInjectSettings, normalizeInjectSettings,                     } from './inject-settings.js';
+import { CORE_TUNING_FILE, CORE_TUNABLE_SPECS, TUNE_REGISTRY, getAtPath, getTunableSpec, setAtPath, validateTunableValue,                                          } from './tunables.js';
 import { recordScore, tokenize, cosine, normalizeInPlace, isGenericOnlyQuery, semanticDedupe, mmrSelect } from './scoring.js';
 import { adaptiveScopeThreshold, calibrateScore } from './retrieval/adapt.js';
 import { blendHybrid, expandQuery, expandQueries, hybridWeights, prfTokens, queryProfile } from './retrieval/expand.js';
@@ -1718,6 +1719,7 @@ export class LocalMemoryService                             {
             runtimeStateCache                                 = null;
     constructor(config                    = {}) {
         this.cfg = resolveConfig(config);
+        this.loadCoreTuningOverrides();
         this.capabilityChangeQueue = new ChangeCoalescer((reasons) => {
             this.refreshCapabilities(reasons.join(','));
             void this.probeCapabilities().catch(() => { });
@@ -2111,6 +2113,86 @@ export class LocalMemoryService                             {
                 writeErrors: 0, persistence: 'degraded',
             };
         }
+    }
+            loadCoreTuningOverrides()       {
+        const file = join(this.cfg.storeDir, CORE_TUNING_FILE);
+        if (!existsSync(file))
+            return;
+        try {
+            const parsed = JSON.parse(readFileSync(file, 'utf8'))     
+                                                 
+             ;
+            if (parsed === null || typeof parsed !== 'object' || parsed.values === null || typeof parsed.values !== 'object')
+                return;
+            for (const spec of CORE_TUNABLE_SPECS) {
+                const value = validateTunableValue(spec, parsed.values[spec.path]);
+                if (value !== undefined)
+                    setAtPath(this.cfg                                      , spec.path.slice(5), value);
+            }
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts:core-tuning", error); }
+    }
+            persistCoreTuningOverrides()       {
+        try {
+            const values                               = {};
+            for (const spec of CORE_TUNABLE_SPECS) {
+                const value = validateTunableValue(spec, getAtPath(this.cfg, spec.path.slice(5)));
+                if (value !== undefined)
+                    values[spec.path] = value;
+            }
+            mkdirSync(this.cfg.storeDir, { recursive: true });
+            writeFileSync(join(this.cfg.storeDir, CORE_TUNING_FILE), `${JSON.stringify({
+                version: 1,
+                updatedAt: Date.now(),
+                values,
+            }, null, 2)}\n`, 'utf8');
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts:core-tuning", error); }
+    }
+            getTunableValue(path        )                           {
+        const spec = getTunableSpec(path);
+        if (spec === undefined)
+            return undefined;
+        const raw = spec.scope === 'inject'
+            ? getAtPath(this.injectSettings(), path)
+            : getAtPath(this.cfg, path.slice(5));
+        return validateTunableValue(spec, raw);
+    }
+    tunableValues()                               {
+        const out                               = {};
+        const inject = this.injectSettings();
+        for (const spec of TUNE_REGISTRY) {
+            const raw = spec.scope === 'inject'
+                ? getAtPath(inject, spec.path)
+                : getAtPath(this.cfg, spec.path.slice(5));
+            const value = validateTunableValue(spec, raw);
+            if (value !== undefined)
+                out[spec.path] = value;
+        }
+        return out;
+    }
+    setTunableValue(path        , value         )                   {
+        const spec = getTunableSpec(path);
+        if (spec === undefined)
+            return { ok: false, path, reason: 'unknown_path' };
+        const next = validateTunableValue(spec, value);
+        if (next === undefined)
+            return { ok: false, path, reason: 'invalid_value' };
+        const before = this.getTunableValue(path);
+        if (spec.scope === 'inject') {
+            const [section, key] = path.split('.');
+            if (section === undefined || key === undefined)
+                return { ok: false, path, reason: 'unknown_path' };
+            this.updateInjectSettings({ [section]: { [key]: next } });
+        }
+        else {
+            if (!setAtPath(this.cfg                                      , path.slice(5), next))
+                return { ok: false, path, reason: 'unknown_path' };
+            this.persistCoreTuningOverrides();
+            this.refreshCapabilities('tune:core');
+        }
+        const after = this.getTunableValue(path) ?? next;
+        return { ok: true, path, value: after, changed: after !== before, scope: spec.scope };
     }
     updateInjectSettings(patch         )                 {
             this.inject = mergeInjectSettings(this.inject, patch);

@@ -491,6 +491,12 @@ export class CordisMemoryService extends Service {
     noteLlmOutcome(provider        , model        , ok         )                                                   {
         return this.impl.noteLlmOutcome(provider, model, ok);
     }
+    tunableValues()                                                  {
+        return this.impl.tunableValues();
+    }
+    setTunableValue(path        , value         )                                                    {
+        return this.impl.setTunableValue(path, value);
+    }
     subscribeCapabilities(listener                                                            )                                                          {
         return this.impl.subscribeCapabilities(listener);
     }

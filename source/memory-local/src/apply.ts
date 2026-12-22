@@ -491,6 +491,12 @@ export class CordisMemoryService extends Service {
     noteLlmOutcome(provider: string, model: string, ok: boolean): ReturnType<LocalMemoryService['noteLlmOutcome']> {
         return this.impl.noteLlmOutcome(provider, model, ok);
     }
+    tunableValues(): ReturnType<LocalMemoryService['tunableValues']> {
+        return this.impl.tunableValues();
+    }
+    setTunableValue(path: string, value: unknown): ReturnType<LocalMemoryService['setTunableValue']> {
+        return this.impl.setTunableValue(path, value);
+    }
     subscribeCapabilities(listener: Parameters<LocalMemoryService['subscribeCapabilities']>[0]): ReturnType<LocalMemoryService['subscribeCapabilities']> {
         return this.impl.subscribeCapabilities(listener);
     }

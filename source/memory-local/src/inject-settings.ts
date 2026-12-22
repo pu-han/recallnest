@@ -1,3 +1,5 @@
+import { normalizeInjectTunable } from './tunables.ts';
+
 export interface RecallSettings {
     enabled: boolean;
     topK: number;
@@ -130,13 +132,18 @@ export const defaultInjectSettings: InjectSettings = {
     turnEnd: { enabled: true },
     sidebar: { enabled: true },
 };
-const clampInt = (value: unknown, min: number, max: number, fallback: number): number => {
-    const n = typeof value === 'number' ? value : Number(value);
-    if (!Number.isFinite(n))
-        return fallback;
-    return Math.min(max, Math.max(min, Math.round(n)));
+const tunableNumber = (path: string, value: unknown, fallback: number): number => {
+    const normalized = normalizeInjectTunable(path, value, fallback);
+    return typeof normalized === 'number' ? normalized : fallback;
 };
-const bool = (value: unknown, fallback: boolean): boolean => typeof value === 'boolean' ? value : fallback;
+const tunableBoolean = (path: string, value: unknown, fallback: boolean): boolean => {
+    const normalized = normalizeInjectTunable(path, value, fallback);
+    return typeof normalized === 'boolean' ? normalized : fallback;
+};
+const tunableEnum = <T extends string>(path: string, value: unknown, fallback: T): T => {
+    const normalized = normalizeInjectTunable(path, value, fallback);
+    return typeof normalized === 'string' ? normalized as T : fallback;
+};
 export function normalizeInjectSettings(raw: unknown, base: InjectSettings = defaultInjectSettings): InjectSettings {
     let r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
     const legacy = r as {
@@ -155,11 +162,6 @@ export function normalizeInjectSettings(raw: unknown, base: InjectSettings = def
             },
         };
     }
-    const clampNumber = (value: unknown, min: number, max: number, fallback: number): number => {
-        if (typeof value !== 'number' || !Number.isFinite(value))
-            return fallback;
-        return Math.min(max, Math.max(min, value));
-    };
     const section = (key: keyof InjectSettings): Record<string, unknown> => {
         const value = r[key];
         return (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
@@ -209,73 +211,73 @@ export function normalizeInjectSettings(raw: unknown, base: InjectSettings = def
             };
         })(),
         recall: {
-            enabled: bool(recall.enabled, base.recall.enabled),
-            topK: clampInt(recall.topK, 1, 20, base.recall.topK),
-            tokenBudget: clampInt(recall.tokenBudget, 50, 4000, base.recall.tokenBudget),
+            enabled: tunableBoolean('recall.enabled', recall.enabled, base.recall.enabled),
+            topK: tunableNumber('recall.topK', recall.topK, base.recall.topK),
+            tokenBudget: tunableNumber('recall.tokenBudget', recall.tokenBudget, base.recall.tokenBudget),
         },
         digest: {
-            enabled: bool(digest.enabled, base.digest.enabled),
-            topK: clampInt(digest.topK, 1, 30, base.digest.topK),
-            tokenBudget: clampInt(digest.tokenBudget, 50, 4000, base.digest.tokenBudget),
-            hintBudget: clampInt(digest.hintBudget, 30, 1000, base.digest.hintBudget),
-            hintMaxItems: clampInt(digest.hintMaxItems, 1, 30, base.digest.hintMaxItems),
+            enabled: tunableBoolean('digest.enabled', digest.enabled, base.digest.enabled),
+            topK: tunableNumber('digest.topK', digest.topK, base.digest.topK),
+            tokenBudget: tunableNumber('digest.tokenBudget', digest.tokenBudget, base.digest.tokenBudget),
+            hintBudget: tunableNumber('digest.hintBudget', digest.hintBudget, base.digest.hintBudget),
+            hintMaxItems: tunableNumber('digest.hintMaxItems', digest.hintMaxItems, base.digest.hintMaxItems),
         },
         impression: {
-            enabled: bool(impression.enabled, base.impression.enabled),
-            chars: clampInt(impression.chars, 40, 800, base.impression.chars),
-            dynamic: bool(impression.dynamic, base.impression.dynamic),
+            enabled: tunableBoolean('impression.enabled', impression.enabled, base.impression.enabled),
+            chars: tunableNumber('impression.chars', impression.chars, base.impression.chars),
+            dynamic: tunableBoolean('impression.dynamic', impression.dynamic, base.impression.dynamic),
         },
-        policy: { enabled: bool(policy.enabled, base.policy.enabled) },
+        policy: { enabled: tunableBoolean('policy.enabled', policy.enabled, base.policy.enabled) },
         state: {
-            ttlMs: clampInt(stateTtlInput, 60000, 365 * 86400000, base.state.ttlMs),
+            ttlMs: tunableNumber('state.ttlMs', stateTtlInput, base.state.ttlMs),
         },
         procedures: {
-            enabled: bool(procedures.enabled, base.procedures.enabled),
-            maxItems: clampInt(procedures.maxItems, 1, 30, base.procedures.maxItems),
-            tokenBudget: clampInt(procedures.tokenBudget, 50, 4000, base.procedures.tokenBudget),
+            enabled: tunableBoolean('procedures.enabled', procedures.enabled, base.procedures.enabled),
+            maxItems: tunableNumber('procedures.maxItems', procedures.maxItems, base.procedures.maxItems),
+            tokenBudget: tunableNumber('procedures.tokenBudget', procedures.tokenBudget, base.procedures.tokenBudget),
         },
         rules: {
-            enabled: bool(rules.enabled, base.rules.enabled),
-            maxItems: clampInt(rules.maxItems, 1, 40, base.rules.maxItems),
-            tokenBudget: clampInt(rules.tokenBudget, 50, 4000, base.rules.tokenBudget),
-            delta: bool(rules.delta, base.rules.delta),
+            enabled: tunableBoolean('rules.enabled', rules.enabled, base.rules.enabled),
+            maxItems: tunableNumber('rules.maxItems', rules.maxItems, base.rules.maxItems),
+            tokenBudget: tunableNumber('rules.tokenBudget', rules.tokenBudget, base.rules.tokenBudget),
+            delta: tunableBoolean('rules.delta', rules.delta, base.rules.delta),
         },
         autoRecall: {
-            enabled: bool(autoRecall.enabled, base.autoRecall.enabled),
-            useToolDescription: bool(autoRecall.useToolDescription, base.autoRecall.useToolDescription),
-            maxQueryChars: clampInt(autoRecall.maxQueryChars, 40, 500, base.autoRecall.maxQueryChars),
+            enabled: tunableBoolean('autoRecall.enabled', autoRecall.enabled, base.autoRecall.enabled),
+            useToolDescription: tunableBoolean('autoRecall.useToolDescription', autoRecall.useToolDescription, base.autoRecall.useToolDescription),
+            maxQueryChars: tunableNumber('autoRecall.maxQueryChars', autoRecall.maxQueryChars, base.autoRecall.maxQueryChars),
             tags: normalizedTags,
-            useMemoryTags: bool(autoRecall.useMemoryTags, base.autoRecall.useMemoryTags),
+            useMemoryTags: tunableBoolean('autoRecall.useMemoryTags', autoRecall.useMemoryTags, base.autoRecall.useMemoryTags),
         },
-        turnEnd: { enabled: bool(turnEnd.enabled, base.turnEnd.enabled) },
+        turnEnd: { enabled: tunableBoolean('turnEnd.enabled', turnEnd.enabled, base.turnEnd.enabled) },
         graph: {
-            enabled: bool(section('graph').enabled, base.graph.enabled),
-            weight: clampNumber(section('graph').weight, 0.2, 1.5, base.graph.weight),
+            enabled: tunableBoolean('graph.enabled', section('graph').enabled, base.graph.enabled),
+            weight: tunableNumber('graph.weight', section('graph').weight, base.graph.weight),
         },
-        sidebar: { enabled: bool(sidebar.enabled, base.sidebar.enabled) },
+        sidebar: { enabled: tunableBoolean('sidebar.enabled', sidebar.enabled, base.sidebar.enabled) },
         extract: {
-            enabled: bool(extract.enabled, base.extract.enabled),
-            scope: extract.scope === 'global' || (extract.scope === undefined && base.extract.scope === 'global') ? 'global' : 'project',
-            maxItems: clampInt(extract.maxItems, 1, 10, base.extract.maxItems),
-            minChars: clampInt(extract.minChars, 100, 5000, base.extract.minChars),
-            maxPerDay: clampInt(extract.maxPerDay, 1, 200, base.extract.maxPerDay),
+            enabled: tunableBoolean('extract.enabled', extract.enabled, base.extract.enabled),
+            scope: tunableEnum('extract.scope', extract.scope, base.extract.scope === 'global' ? 'global' : 'project'),
+            maxItems: tunableNumber('extract.maxItems', extract.maxItems, base.extract.maxItems),
+            minChars: tunableNumber('extract.minChars', extract.minChars, base.extract.minChars),
+            maxPerDay: tunableNumber('extract.maxPerDay', extract.maxPerDay, base.extract.maxPerDay),
         },
         selfTune: {
-            enabled: bool(selfTune.enabled, base.selfTune.enabled),
-            intervalHours: clampInt(selfTune.intervalHours, 1, 168, base.selfTune.intervalHours),
-            maxChanges: clampInt(selfTune.maxChanges, 1, 10, base.selfTune.maxChanges),
+            enabled: tunableBoolean('selfTune.enabled', selfTune.enabled, base.selfTune.enabled),
+            intervalHours: tunableNumber('selfTune.intervalHours', selfTune.intervalHours, base.selfTune.intervalHours),
+            maxChanges: tunableNumber('selfTune.maxChanges', selfTune.maxChanges, base.selfTune.maxChanges),
         },
         replay: {
-            enabled: bool(replay.enabled, base.replay.enabled),
-            intervalHours: clampInt(replay.intervalHours, 1, 168, base.replay.intervalHours),
-            maxItems: clampInt(replay.maxItems, 1, 10, base.replay.maxItems),
-            batchSize: clampInt(replay.batchSize, 2, 30, base.replay.batchSize),
+            enabled: tunableBoolean('replay.enabled', replay.enabled, base.replay.enabled),
+            intervalHours: tunableNumber('replay.intervalHours', replay.intervalHours, base.replay.intervalHours),
+            maxItems: tunableNumber('replay.maxItems', replay.maxItems, base.replay.maxItems),
+            batchSize: tunableNumber('replay.batchSize', replay.batchSize, base.replay.batchSize),
         },
         induction: {
-            enabled: bool(induction.enabled, base.induction.enabled),
-            intervalHours: clampInt(induction.intervalHours, 1, 168, base.induction.intervalHours),
-            minEpisodes: clampInt(induction.minEpisodes, 2, 10, base.induction.minEpisodes),
-            maxItems: clampInt(induction.maxItems, 1, 5, base.induction.maxItems),
+            enabled: tunableBoolean('induction.enabled', induction.enabled, base.induction.enabled),
+            intervalHours: tunableNumber('induction.intervalHours', induction.intervalHours, base.induction.intervalHours),
+            minEpisodes: tunableNumber('induction.minEpisodes', induction.minEpisodes, base.induction.minEpisodes),
+            maxItems: tunableNumber('induction.maxItems', induction.maxItems, base.induction.maxItems),
         },
     };
 }
