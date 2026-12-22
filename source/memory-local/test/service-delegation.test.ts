@@ -141,10 +141,13 @@ test('CordisMemoryService: llmCatalog 列出 provider/model、当前模型与有
             if (name === 'llm') {
                 return {
                     stream: async function* () { },
-                    listProviders: () => [{ id: 'host', name: 'Host' }, { id: 'third', name: 'Third' }],
+                    listProviders: () => [
+                        { id: 'host', name: 'Host', apiKey: 'provider-secret' },
+                        { id: 'third', name: 'Third', apiKey: 'provider-secret' },
+                    ],
                     listModels: async (provider: string) => provider === 'host'
-                        ? [{ id: 'm1', name: 'M1' }]
-                        : [{ id: 'm2', name: 'M2', description: 'third-party' }],
+                        ? [{ id: 'm1', name: 'M1', apiKey: 'model-secret' }]
+                        : [{ id: 'm2', name: 'M2', description: 'third-party', apiKey: 'model-secret' }],
                 };
             }
             if (name === 'agents')
@@ -170,6 +173,59 @@ test('CordisMemoryService: llmCatalog 列出 provider/model、当前模型与有
         assert.deepEqual(catalog.active, { provider: 'third', model: 'm2', source: 'selected' });
         assert.deepEqual(catalog.selection, { mode: 'selected', provider: 'third', model: 'm2' });
         assert.deepEqual(catalog.errors, []);
+        assert.equal(JSON.stringify(catalog).includes('secret'), false, '目录接口不能泄露凭据字段');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+test('CordisMemoryService: 指定模型不在宿主目录时能力快照降级为 model-unavailable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-delegation-model-check-'));
+    const ctx = {
+        effect() { },
+        on() { },
+        inject() { },
+        get(name: string) {
+            if (name === 'llm') {
+                return {
+                    stream: async function* () { },
+                    listProviders: () => [{ id: 'third', name: 'Third' }],
+                    listModels: async (provider: string) => provider === 'third' ? [{ id: 'm2', name: 'M2' }] : [],
+                };
+            }
+            if (name === 'agents')
+                return { currentInitiator: () => ({ model: { current: () => ({ provider: 'host', model: 'm1' }) } }) };
+            if (name === 'agentDefaultModel')
+                return { currentSelection: () => ({ provider: 'host', model: 'm1' }) };
+            return undefined;
+        },
+    };
+    const svc = new CordisMemoryService(ctx as never, {
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+    });
+    try {
+        svc.updateInjectSettings({
+            extract: { enabled: true },
+            llm: { mode: 'selected', provider: 'third', model: 'missing' },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const bad = svc.capabilities();
+        assert.equal(bad.llm.available, false);
+        assert.equal(bad.llm.reason, 'model-unavailable');
+        assert.equal(bad.mode, 'minimal');
+        assert.equal(bad.features.extract?.available, false);
+        assert.equal(bad.features.extract?.reason, 'model-unavailable');
+        svc.updateInjectSettings({ llm: { mode: 'selected', provider: 'third', model: 'm2' } });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const good = svc.capabilities();
+        assert.equal(good.llm.available, true);
+        assert.equal(good.llm.reason, undefined);
+        assert.equal(good.llm.source, 'selected');
+        assert.equal(good.llm.model, 'm2');
+        assert.equal(good.mode, 'llm-only');
     }
     finally {
         svc.flushSync();

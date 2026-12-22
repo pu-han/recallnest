@@ -6,8 +6,27 @@ import { resolveLlmRoute } from './llm-route.js';
 import { MemoryEventBus,                      } from './events.js';
                                               
 export const name = 'dsh-memory-local';
+function withLlmTimeout   (value                , timeoutMs = 8000)             {
+    return new Promise   ((resolve, reject) => {
+        const timer = setTimeout(() => { reject(new Error('llm catalog timeout')); }, timeoutMs);
+        timer.unref?.();
+        Promise.resolve(value).then((result) => {
+            clearTimeout(timer);
+            resolve(result);
+        }, (error) => {
+            clearTimeout(timer);
+            reject(error);
+        });
+    });
+}
 export class CordisMemoryService extends Service {
     impl                    ;
+            llmModelCheck   
+                    
+                                                                 
+                        
+                   
+      = { key: '', state: 'idle', at: 0 };
     constructor(ctx         , config                    = {}) {
         super(ctx, 'memory');
         this.impl = new LocalMemoryService(config);
@@ -74,6 +93,7 @@ export class CordisMemoryService extends Service {
         catch (error) { noteError("source/memory-local/src/apply.ts", error); }
         ctx.effect(() => () => this.impl.flushSync());
         this.attachRerank(ctx, config);
+        this.attachLlmModelValidation(ctx);
         return new Proxy(this, {
             get(target, prop, receiver) {
                 if (prop in target)
@@ -152,6 +172,70 @@ export class CordisMemoryService extends Service {
         catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
         return undefined;
     }
+            attachLlmModelValidation(ctx         )       {
+        try {
+            const unsubscribe = this.impl.subscribeCapabilities(() => { void this.validateLlmSelection(); });
+            ctx.effect(() => () => unsubscribe());
+            void this.validateLlmSelection();
+        }
+        catch (error) { noteError("source/memory-local/src/apply.ts:llm-model-validation", error); }
+    }
+            async validateLlmSelection()                {
+        const selection = this.impl.injectSettings().llm;
+        if (selection.mode !== 'selected' || selection.provider === '' || selection.model === '') {
+            if (this.llmModelCheck.key !== '' || this.llmModelCheck.state !== 'idle')
+                this.llmModelCheck = { key: '', state: 'idle', at: Date.now() };
+            return;
+        }
+        const key = `${selection.provider}\u0000${selection.model}`;
+        const now = Date.now();
+        if (this.llmModelCheck.key === key) {
+            if (this.llmModelCheck.state === 'checking' || now - this.llmModelCheck.at < 60000)
+                return;
+        }
+        const previous = this.llmModelCheck.key === key ? this.llmModelCheck.state : 'idle';
+        this.llmModelCheck = { key, state: 'checking', at: now };
+        const llm = this.ctx.get('llm')     
+                                                       
+                     ;
+        if (typeof llm?.listModels !== 'function') {
+            this.llmModelCheck = { key, state: 'available', at: Date.now() };
+            return;
+        }
+        try {
+            const raw = await withLlmTimeout(Promise.resolve(llm.listModels(selection.provider)));
+            const latest = this.impl.injectSettings().llm;
+            const latestKey = latest.mode === 'selected' && latest.provider !== '' && latest.model !== ''
+                ? `${latest.provider}\u0000${latest.model}`
+                : '';
+            if (latestKey !== key) {
+                if (this.llmModelCheck.key === key)
+                    this.llmModelCheck = { key, state: 'idle', at: Date.now() };
+                return;
+            }
+            if (!Array.isArray(raw)) {
+                this.llmModelCheck = { key, state: 'available', at: Date.now() };
+                return;
+            }
+            const found = raw.some((model) => model !== null && typeof model === 'object'
+                && (model                    ).id === selection.model);
+            if (!found) {
+                this.llmModelCheck = { key, state: 'unavailable', reason: 'model-unavailable', at: Date.now() };
+                if (previous !== 'unavailable')
+                    this.impl.refreshCapabilities('llm:model-unavailable');
+            }
+            else {
+                this.llmModelCheck = { key, state: 'available', at: Date.now() };
+                if (previous === 'unavailable')
+                    this.impl.refreshCapabilities('llm:model-available');
+            }
+        }
+        catch (error) {
+            if (this.llmModelCheck.key === key)
+                this.llmModelCheck = { key, state: previous === 'unavailable' ? 'unavailable' : 'idle', at: Date.now() };
+            noteError("source/memory-local/src/apply.ts:llm-model-list", error);
+        }
+    }
     async llmCatalog()           
                            
                           
@@ -206,7 +290,7 @@ export class CordisMemoryService extends Service {
             return { available: false, providers, models, selection, errors };
         if (typeof llm.listProviders === 'function') {
             try {
-                const rawProviders = await Promise.resolve(llm.listProviders());
+                const rawProviders = await withLlmTimeout(Promise.resolve(llm.listProviders()));
                 if (Array.isArray(rawProviders)) {
                     for (const raw of rawProviders) {
                         if (raw === null || typeof raw !== 'object')
@@ -229,7 +313,7 @@ export class CordisMemoryService extends Service {
                 continue;
             }
             try {
-                const rawModels = await Promise.resolve(llm.listModels(provider.id));
+                const rawModels = await withLlmTimeout(Promise.resolve(llm.listModels(provider.id)));
                 const list         
                                
                                  
@@ -306,6 +390,18 @@ export class CordisMemoryService extends Service {
                     }
                 }
                 catch (error) { noteError("source/memory-local/src/apply.ts:llm-providers", error); }
+            }
+            if (selection.source === 'selected') {
+                const key = `${selection.provider}\u0000${selection.model}`;
+                if (this.llmModelCheck.key === key && this.llmModelCheck.state === 'unavailable') {
+                    return {
+                        available: false,
+                        provider: selection.provider,
+                        model: selection.model,
+                        source: 'selected',
+                        reason: 'model-unavailable',
+                    };
+                }
             }
             return {
                 available: true,
