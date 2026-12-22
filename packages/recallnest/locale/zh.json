@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "拾忆 · RecallNest",
-    "description": "本地长期记忆：自研 MDK 内核、Episode→Event→Fact 事件图谱、随包工具与技能、自动召回、显式关系图、审计链与默认 PII 加密，JSONL 落盘 + 本地向量检索。"
+    "description": "本地长期记忆：自研 MDK 内核、Episode→Event→Fact 事件图谱、随包工具与技能、自动召回、显式关系图、审计链与默认 PII 加密；三档能力（向量+LLM / 仅向量 / 纯词法回退）、能力快照诊断、统一可调注册表与 AI 自动调参（白名单/审计/回滚）；JSONL 落盘 + 本地向量检索。"
   }
 }

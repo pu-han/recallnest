@@ -1,7 +1,7 @@
 {
   "name": "@pu-han/recallnest",
   "version": "0.0.4.1",
-  "description": "DeepSeek Harness 记忆系统（单包单入口）：工具与随包技能按注册表装配；自研 MDK 内核（激活场/联想可塑性/惊奇门控/回放巩固/元认知）+ Episode→Event→Fact 事件图谱 + 重复经历归纳；4 路召回（BM25/向量/PPR 图/PRF）+ RRF；JSONL + 审计链 + 默认 PII 加密；Android/Termux、Linux、macOS、Windows。",
+  "description": "DeepSeek Harness 记忆系统（单包单入口）：工具与随包技能按注册表装配；三档能力（向量+LLM / 仅向量 / 纯词法回退）与能力快照诊断；统一可调注册表与 AI 自动调参（白名单/审计/回滚）；自研 MDK 内核（激活场/联想可塑性/惊奇门控/回放巩固/元认知）+ Episode→Event→Fact 事件图谱 + 重复经历归纳；4 路召回（BM25/向量/PPR 图/PRF）+ RRF；JSONL + 审计链 + 默认 PII 加密；Android/Termux、Linux、macOS、Windows。",
   "icon": "./icon.png",
   "type": "module",
   "exports": {
@@ -79,5 +79,5 @@
     "node": ">=22.13.0"
   },
   "license": "MIT",
-  "sourceDigest": "619214b27ef2f337dbf50085364b5bb6f10b7881bb9b35f9cd1ce098c90576f8"
+  "sourceDigest": "21939c659c3e9c027c00f5acc6e8cb1892b3ceb7a8c066d6de7046342310ba05"
 }
