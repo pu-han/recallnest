@@ -34,6 +34,7 @@ import { AssociationStore } from './cognitive/association-store.js';
 import { calibrationReport,                                                  } from './cognitive/metacognition.js';
 import { buildEventGraph, queryEventTimeline,                                      } from './cognitive/event-graph.js';
 import { resolveCapabilitySnapshot,                                                                               } from './capability.js';
+import { ChangeCoalescer } from './change-coalescer.js';
 import { EntityIndex } from './retrieval/entity-index.js';
 import { acquireInstanceLock, releaseInstanceLock } from './instance-lock.js';
 import { inferMemoryType, parseMemoryType, typeIntentBoost,                 } from './cognitive/memory-type.js';
@@ -1645,6 +1646,8 @@ export class LocalMemoryService                             {
             capabilityListeners = new Set                                        ();
             capabilityRevision = 0;
             capabilityCause                    ;
+            capabilityChangeQueue                         = null;
+            shuttingDown = false;
             rerankFetch                          ;
             defaultWriteScope                                   = 'session';
             projectScope                         ;
@@ -1708,6 +1711,9 @@ export class LocalMemoryService                             {
             runtimeStateCache                                 = null;
     constructor(config                    = {}) {
         this.cfg = resolveConfig(config);
+        this.capabilityChangeQueue = new ChangeCoalescer((reasons) => {
+            this.refreshCapabilities(reasons.join(','));
+        }, 25);
         this.associations = new AssociationStore(join(this.cfg.storeDir, 'associations.json'));
         const override = readProviderOverride(this.cfg.storeDir);
         if (override !== null && !this.cfg.vector.providerExplicit)
@@ -1739,6 +1745,7 @@ export class LocalMemoryService                             {
         const encryptKey = this.cfg.security.encryptSecrets ? loadOrCreateKey(this.cfg.storeDir, this.cfg.security.keyFile) : undefined;
         this.store = new MemoryStore(this.cfg.storeDir, {
             onWarn: (m) => console.warn(`[dsh-memory-local] ${m}`),
+            onFlush: () => { this.markCapabilityChange('store:flush'); },
             ...(encryptKey !== undefined ? { encryptKey } : {}),
             encryptTags: this.cfg.security.encryptTags,
             encryptAll: this.cfg.security.encryptAll,
@@ -1831,6 +1838,7 @@ export class LocalMemoryService                             {
                                 
               : {}).hooks;
             this.hookCfg = resolveHookSettings({ ...this.hookBaseCfg, ...(typeof hooks === 'object' && hooks !== null ? hooks : {}) });
+            this.markCapabilityChange('settings:external');
         }
         catch (error) {
             console.warn(`[dsh-memory-local] 忽略损坏的注入设置 ${this.settingsPath}: ${error instanceof Error ? error.message : String(error)}`);
@@ -3568,6 +3576,15 @@ export class LocalMemoryService                             {
             }
         }
         return snapshot;
+    }
+    markCapabilityChange(reason        )       {
+        if (this.shuttingDown)
+            return;
+        this.capabilityChangeQueue?.mark(reason);
+    }
+    flushCapabilityChanges()                     {
+        this.capabilityChangeQueue?.flushNow();
+        return this.capabilities();
     }
             readLlmCapability()                     {
         if (this.llmCapabilityProvider === null)
@@ -8976,6 +8993,8 @@ export class LocalMemoryService                             {
         return { merged };
     }
     flushSync()       {
+        this.shuttingDown = true;
+        this.capabilityChangeQueue?.cancel();
         try {
             this.injectAuditSink?.dispose?.();
         }

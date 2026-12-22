@@ -923,6 +923,7 @@ export function decodeVec(text: string): Float32Array | null {
 }
 export interface MemoryStoreEvents {
     onWarn?(message: string): void;
+    onFlush?(): void;
     refreshTtlMs?: number;
     encryptKey?: Buffer;
     encryptTags?: string[];
@@ -1194,9 +1195,11 @@ export class MemoryStore {
         this.flush();
     }
     flush(): void {
+        let flushed = false;
         for (const s of this.scopes.values()) {
             if (!s.dirty)
                 continue;
+            flushed = true;
             try {
                 this.flushScope(s);
             }
@@ -1213,6 +1216,8 @@ export class MemoryStore {
             }
             s.flushLex(false);
         }
+        if (flushed)
+            this.events.onFlush?.();
     }
     private flushScope(s: ScopeStore): void {
         const file = this.fileFor(s.scope);

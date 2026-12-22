@@ -923,6 +923,7 @@ export function decodeVec(text        )                      {
 }
                                     
                                    
+                     
                           
                         
                            
@@ -1194,9 +1195,11 @@ export class MemoryStore {
         this.flush();
     }
     flush()       {
+        let flushed = false;
         for (const s of this.scopes.values()) {
             if (!s.dirty)
                 continue;
+            flushed = true;
             try {
                 this.flushScope(s);
             }
@@ -1213,6 +1216,8 @@ export class MemoryStore {
             }
             s.flushLex(false);
         }
+        if (flushed)
+            this.events.onFlush?.();
     }
             flushScope(s            )       {
         const file = this.fileFor(s.scope);

@@ -221,6 +221,12 @@ export class CordisMemoryService extends Service {
     refreshCapabilities(reason         )                                                        {
         return this.impl.refreshCapabilities(reason);
     }
+    markCapabilityChange(reason        )                                                         {
+        return this.impl.markCapabilityChange(reason);
+    }
+    flushCapabilityChanges()                                                           {
+        return this.impl.flushCapabilityChanges();
+    }
     subscribeCapabilities(listener                                                            )                                                          {
         return this.impl.subscribeCapabilities(listener);
     }
