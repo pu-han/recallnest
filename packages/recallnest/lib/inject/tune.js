@@ -1,3 +1,4 @@
+import { readLlmText } from './llm-output.js';
                                 
                 
                 
@@ -198,30 +199,20 @@ export async function runTune(deps             )                          {
     const provider = selection.provider;
     const model = selection.model;
     try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 60000);
-        timer.unref?.();
-        let raw = '';
-        try {
-            for await (const chunk of deps.stream({
-                provider,
-                model,
-                system: TUNE_SYSTEM_PROMPT,
-                messages: [{ role: 'user', content: [{ type: 'text', text: buildTunePrompt({ ...deps.input, maxChanges: deps.cfg.maxChanges }) }] }],
-                maxTokens: 1000,
-                signal: controller.signal,
-            })) {
-                if (chunk?.type === 'text-delta' && typeof chunk.text === 'string')
-                    raw += chunk.text;
-                else if (chunk?.type === 'finish' && chunk.reason?.kind === 'error') {
-                    return { status: 'failed', reasonCode: 'tune_failed', provider, model };
-                }
-            }
+        const llm = await readLlmText({
+            stream: deps.stream,
+            provider,
+            model,
+            system: TUNE_SYSTEM_PROMPT,
+            messages: [{ role: 'user', content: [{ type: 'text', text: buildTunePrompt({ ...deps.input, maxChanges: deps.cfg.maxChanges }) }] }],
+            maxTokens: 1000,
+        });
+        if (!llm.ok) {
+            const reasonCode = llm.reasonCode === 'timeout' ? 'timeout'
+                : llm.reasonCode === 'output_too_large' ? 'output_too_large' : 'tune_failed';
+            return { status: 'failed', reasonCode, provider, model };
         }
-        finally {
-            clearTimeout(timer);
-        }
-        const result = buildTunePatch(deps.settings, raw, deps.cfg.maxChanges);
+        const result = buildTunePatch(deps.settings, llm.text, deps.cfg.maxChanges);
         if (!result.ok)
             return { status: 'failed', reasonCode: 'bad_output', provider, model };
         if (result.changes.length === 0)

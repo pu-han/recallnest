@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { evaluateSurprise, goalRelevanceScore, predictionErrorFromSimilarity } from '../provider/kernel.js';
+import { classifyStructuredOutput, readLlmText } from './llm-output.js';
                                      
                     
                  
@@ -252,34 +253,29 @@ export async function runExtraction(deps                   )
     const provider = selection.provider;
     const model = selection.model;
     try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 60000);
-        timer.unref?.();
-        let raw = '';
-        try {
-            for await (const chunk of deps.stream({
-                provider,
-                model,
-                system: EXTRACT_SYSTEM_PROMPT,
-                messages: [{ role: 'user', content: [{ type: 'text', text: `以下是最近几轮对话，请提取候选记忆：\n${body}` }] }],
-                maxTokens: 1000,
-                signal: controller.signal,
-            })) {
-                if (chunk?.type === 'text-delta' && typeof chunk.text === 'string')
-                    raw += chunk.text;
-                else if (chunk?.type === 'finish' && chunk.reason?.kind === 'error') {
-                    audit({ outcome: 'failed', reasonCode: 'extract_failed' });
-                    return { status: 'failed', reasonCode: 'extract_failed', savedIds: [] };
-                }
-            }
+        const llm = await readLlmText({
+            stream: deps.stream,
+            provider,
+            model,
+            system: EXTRACT_SYSTEM_PROMPT,
+            messages: [{ role: 'user', content: [{ type: 'text', text: `以下是最近几轮对话，请提取候选记忆：\n${body}` }] }],
+            maxTokens: 1000,
+        });
+        if (!llm.ok) {
+            const reasonCode = llm.reasonCode === 'timeout' ? 'timeout'
+                : llm.reasonCode === 'output_too_large' ? 'output_too_large' : 'extract_failed';
+            audit({ outcome: 'failed', reasonCode });
+            return { status: 'failed', reasonCode, savedIds: [] };
         }
-        finally {
-            clearTimeout(timer);
-        }
-        const items = parseExtraction(raw, cfg.maxItems);
+        const items = parseExtraction(llm.text, cfg.maxItems);
         if (items.length === 0) {
-            audit({ outcome: 'success', reasonCode: 'no_candidates', candidates: 0 });
-            return { status: 'no_candidates', reasonCode: 'no_candidates', savedIds: [] };
+            const shape = classifyStructuredOutput(llm.text, 'array');
+            if (shape.status === 'valid' && shape.count === 0) {
+                audit({ outcome: 'success', reasonCode: 'no_candidates', candidates: 0 });
+                return { status: 'no_candidates', reasonCode: 'no_candidates', savedIds: [] };
+            }
+            audit({ outcome: 'failed', reasonCode: 'bad_output' });
+            return { status: 'failed', reasonCode: 'bad_output', savedIds: [] };
         }
         const scope = cfg.scope === 'global' || deps.workspace === undefined ? 'global' : `project:${deps.workspace}`;
         const savedIds           = [];

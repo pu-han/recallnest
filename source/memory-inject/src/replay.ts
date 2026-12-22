@@ -1,4 +1,5 @@
 import { selectReplayBatch, type ReplayRecord } from '../../memory-local/src/kernel.ts';
+import { classifyStructuredOutput, readLlmText } from './llm-output.ts';
 const REPLAY_KINDS = new Set(['fact', 'decision', 'preference', 'procedure', 'note', 'rule', 'todo']);
 export interface ReplayConfig {
     enabled: boolean;
@@ -178,35 +179,30 @@ export async function runReplay(deps: ReplayRunDeps): Promise<{
     const provider = selection.provider;
     const model = selection.model;
     try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 60000);
-        timer.unref?.();
-        let raw = '';
-        try {
-            for await (const chunk of deps.stream({
-                provider,
-                model,
-                system: REPLAY_SYSTEM_PROMPT,
-                messages: [{ role: 'user', content: [{ type: 'text', text: buildReplayPrompt(batch.map((entry) => entry.record)) }] }],
-                maxTokens: 1000,
-                signal: controller.signal,
-            })) {
-                if (chunk?.type === 'text-delta' && typeof chunk.text === 'string')
-                    raw += chunk.text;
-                else if (chunk?.type === 'finish' && chunk.reason?.kind === 'error') {
-                    audit({ outcome: 'failed', reasonCode: 'replay_failed' });
-                    return { status: 'failed', reasonCode: 'replay_failed', savedIds: [] };
-                }
-            }
-        }
-        finally {
-            clearTimeout(timer);
+        const llm = await readLlmText({
+            stream: deps.stream,
+            provider,
+            model,
+            system: REPLAY_SYSTEM_PROMPT,
+            messages: [{ role: 'user', content: [{ type: 'text', text: buildReplayPrompt(batch.map((entry) => entry.record)) }] }],
+            maxTokens: 1000,
+        });
+        if (!llm.ok) {
+            const reasonCode = llm.reasonCode === 'timeout' ? 'timeout'
+                : llm.reasonCode === 'output_too_large' ? 'output_too_large' : 'replay_failed';
+            audit({ outcome: 'failed', reasonCode });
+            return { status: 'failed', reasonCode, savedIds: [] };
         }
         const allowedIds = batch.map((entry) => String(entry.record.id ?? '')).filter((id) => id !== '');
-        const proposals = parseReplayProposals(raw, allowedIds, cfg.maxItems);
+        const proposals = parseReplayProposals(llm.text, allowedIds, cfg.maxItems);
         if (proposals.length === 0) {
-            audit({ outcome: 'success', reasonCode: 'no_proposals', candidates: 0 });
-            return { status: 'no_candidates', reasonCode: 'no_proposals', savedIds: [] };
+            const shape = classifyStructuredOutput(llm.text, 'array');
+            if (shape.status === 'valid' && shape.count === 0) {
+                audit({ outcome: 'success', reasonCode: 'no_proposals', candidates: 0 });
+                return { status: 'no_candidates', reasonCode: 'no_proposals', savedIds: [] };
+            }
+            audit({ outcome: 'failed', reasonCode: 'bad_output' });
+            return { status: 'failed', reasonCode: 'bad_output', savedIds: [] };
         }
         const savedIds: string[] = [];
         for (const proposal of proposals) {

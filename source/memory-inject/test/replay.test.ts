@@ -58,6 +58,20 @@ test('回放运行：取 batch → mock 模型流 → 保存为候选（带 deri
     });
     assert.equal(empty.status, 'no_candidates');
 });
+test('回放运行：非 JSON 输出记 bad_output 并失败', async () => {
+    const audits: Array<{ outcome: string; reasonCode: string }> = [];
+    const bad = await runReplay({
+        cfg: cfg(),
+        records,
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
+        stream: () => (async function* () { yield { type: 'text-delta', text: '不是 JSON' }; })(),
+        save: async () => ({ id: 'x' }),
+        audit: (entry) => audits.push(entry),
+    });
+    assert.equal(bad.status, 'failed');
+    assert.equal(bad.reasonCode, 'bad_output');
+    assert.equal(audits.at(-1)?.outcome, 'failed');
+});
 test('回放运行：默认用当前模型、记录不足或没有模型时跳过并审计', async () => {
     const tooFew = await runReplay({ cfg: cfg(), records: records.slice(0, 1) });
     assert.equal(tooFew.status, 'skipped');

@@ -51,6 +51,20 @@ test('归纳运行：重复 episode 聚类 → mock 模型流 → 候选带 indu
     const prompt = buildInductionPrompt([{ key: 'k', tags: ['部署'], kinds: ['procedure'], episodeIds: ['ep-a'], recordIds: ['p-a1'], support: 3 }], new Map(records.map((record) => [record.id, record])));
     assert.match(prompt, /p-a1/);
 });
+test('归纳运行：非 JSON 输出记 bad_output 并失败', async () => {
+    const audits: Array<{ outcome: string; reasonCode: string }> = [];
+    const bad = await runInduction({
+        cfg: cfg(),
+        records,
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
+        stream: () => (async function* () { yield { type: 'text-delta', text: '不是 JSON' }; })(),
+        save: async () => ({ id: 'x' }),
+        audit: (entry) => audits.push(entry),
+    });
+    assert.equal(bad.status, 'failed');
+    assert.equal(bad.reasonCode, 'bad_output');
+    assert.equal(audits.at(-1)?.outcome, 'failed');
+});
 test('归纳运行：无重复模式 / 无模型时跳过并审计', async () => {
     const noPattern = await runInduction({ cfg: cfg(), records: records.slice(0, 2) });
     assert.equal(noPattern.status, 'skipped');

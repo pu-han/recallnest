@@ -50,6 +50,30 @@ test('LLM 自动抽取：prompt 带角色标签', () => {
     assert.match(prompt, /用户：记住周五部署/);
     assert.match(prompt, /助手：好的/);
 });
+test('LLM 自动抽取：非 JSON 输出记 bad_output，合法空数组才是 no_candidates', async () => {
+    const audits: Array<{ outcome: string; reasonCode: string }> = [];
+    const bad = await runExtraction({
+        cfg: cfg(),
+        transcript,
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
+        stream: () => (async function* () { yield { type: 'text-delta', text: '不是 JSON' }; })(),
+        save: async () => ({ id: 'x' }),
+        audit: (entry) => audits.push(entry),
+    });
+    assert.equal(bad.status, 'failed');
+    assert.equal(bad.reasonCode, 'bad_output');
+    assert.equal(audits.at(-1)?.outcome, 'failed');
+    const empty = await runExtraction({
+        cfg: cfg(),
+        transcript,
+        defaultSelection: () => ({ provider: 'p', model: 'm' }),
+        stream: () => (async function* () { yield { type: 'text-delta', text: '[]' }; })(),
+        save: async () => ({ id: 'x' }),
+        audit: (entry) => audits.push(entry),
+    });
+    assert.equal(empty.status, 'no_candidates');
+    assert.equal(audits.at(-1)?.reasonCode, 'no_candidates');
+});
 const cfg = (patch: Partial<ExtractionConfig> = {}): ExtractionConfig => ({
     enabled: true, scope: 'project', maxItems: 3, minChars: 10, maxPerDay: 20, ...patch,
 });

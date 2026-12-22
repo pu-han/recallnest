@@ -1,4 +1,5 @@
 import { findRepeatedPatterns,                                                 } from '../provider/kernel.js';
+import { classifyStructuredOutput, readLlmText } from './llm-output.js';
 const INDUCTION_KINDS = new Set(['rule', 'procedure', 'fact', 'decision', 'preference', 'note']);
                                   
                      
@@ -189,35 +190,30 @@ export async function runInduction(deps                  )
             recordsById.set(record.id, record);
     }
     try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 60000);
-        timer.unref?.();
-        let raw = '';
-        try {
-            for await (const chunk of deps.stream({
-                provider,
-                model,
-                system: INDUCTION_SYSTEM_PROMPT,
-                messages: [{ role: 'user', content: [{ type: 'text', text: buildInductionPrompt(patterns, recordsById) }] }],
-                maxTokens: 900,
-                signal: controller.signal,
-            })) {
-                if (chunk?.type === 'text-delta' && typeof chunk.text === 'string')
-                    raw += chunk.text;
-                else if (chunk?.type === 'finish' && chunk.reason?.kind === 'error') {
-                    audit({ outcome: 'failed', reasonCode: 'induction_failed' });
-                    return { status: 'failed', reasonCode: 'induction_failed', savedIds: [] };
-                }
-            }
-        }
-        finally {
-            clearTimeout(timer);
+        const llm = await readLlmText({
+            stream: deps.stream,
+            provider,
+            model,
+            system: INDUCTION_SYSTEM_PROMPT,
+            messages: [{ role: 'user', content: [{ type: 'text', text: buildInductionPrompt(patterns, recordsById) }] }],
+            maxTokens: 900,
+        });
+        if (!llm.ok) {
+            const reasonCode = llm.reasonCode === 'timeout' ? 'timeout'
+                : llm.reasonCode === 'output_too_large' ? 'output_too_large' : 'induction_failed';
+            audit({ outcome: 'failed', reasonCode });
+            return { status: 'failed', reasonCode, savedIds: [] };
         }
         const allowedIds = [...new Set(patterns.flatMap((pattern) => pattern.recordIds))];
-        const proposals = parseInductionProposals(raw, allowedIds, cfg.maxItems);
+        const proposals = parseInductionProposals(llm.text, allowedIds, cfg.maxItems);
         if (proposals.length === 0) {
-            audit({ outcome: 'success', reasonCode: 'no_proposals', candidates: 0 });
-            return { status: 'no_candidates', reasonCode: 'no_proposals', savedIds: [] };
+            const shape = classifyStructuredOutput(llm.text, 'array');
+            if (shape.status === 'valid' && shape.count === 0) {
+                audit({ outcome: 'success', reasonCode: 'no_proposals', candidates: 0 });
+                return { status: 'no_candidates', reasonCode: 'no_proposals', savedIds: [] };
+            }
+            audit({ outcome: 'failed', reasonCode: 'bad_output' });
+            return { status: 'failed', reasonCode: 'bad_output', savedIds: [] };
         }
         const savedIds           = [];
         for (const proposal of proposals) {

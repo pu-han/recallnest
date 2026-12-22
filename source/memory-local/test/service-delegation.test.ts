@@ -235,6 +235,7 @@ test('CordisMemoryService: 指定模型不在宿主目录时能力快照降级�
 test('CordisMemoryService: 指定模型不可用时重排不调用宿主 LLM', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-delegation-rerank-guard-'));
     let streamCalls = 0;
+    const candidateIds: string[] = [];
     const ctx = {
         effect() { },
         on() { },
@@ -244,7 +245,10 @@ test('CordisMemoryService: 指定模型不可用时重排不调用宿主 LLM', a
                 return {
                     stream: async function* () {
                         streamCalls += 1;
-                        yield { type: 'text-delta', textDelta: '[]' };
+                        yield {
+                            type: 'text-delta',
+                            text: JSON.stringify(candidateIds.map((id, index) => [id, index === 0 ? 0 : 1])),
+                        };
                     },
                     listProviders: () => [{ id: 'host', name: 'Host' }, { id: 'third', name: 'Third' }],
                     listModels: async (provider: string) => provider === 'host' ? [{ id: 'm1', name: 'M1' }] : [],
@@ -268,15 +272,18 @@ test('CordisMemoryService: 指定模型不可用时重排不调用宿主 LLM', a
         cognitive: { arbiter: { enabled: false } },
     });
     try {
-        await svc.save({ scope: 'global', kind: 'fact', content: 'alpha beta one' });
-        await svc.save({ scope: 'global', kind: 'fact', content: 'alpha beta two' });
-        await svc.search({ text: 'alpha', scopes: ['global'], topK: 5 });
+        const first = await svc.save({ scope: 'global', kind: 'fact', content: 'alpha beta one' });
+        const second = await svc.save({ scope: 'global', kind: 'fact', content: 'alpha beta two' });
+        candidateIds.push(first.id, second.id);
+        const hits = await svc.search({ text: 'alpha', scopes: ['global'], topK: 5, explain: true });
         assert.ok(streamCalls > 0, '当前模型可用时重排会访问宿主 LLM');
+        assert.equal(hits[0]?.trace?.reranked, true, '重排应读取宿主 text 文本块');
         svc.updateInjectSettings({ llm: { mode: 'selected', provider: 'third', model: 'missing' } });
         await new Promise((resolve) => setTimeout(resolve, 20));
         const before = streamCalls;
-        await svc.search({ text: 'beta', scopes: ['global'], topK: 5 });
+        const blocked = await svc.search({ text: 'beta', scopes: ['global'], topK: 5, explain: true });
         assert.equal(streamCalls, before, '指定模型不可用时不得调用宿主 LLM');
+        assert.notEqual(blocked[0]?.trace?.reranked, true, '跳过重排时不得标记已重排');
     }
     finally {
         svc.flushSync();

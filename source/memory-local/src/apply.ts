@@ -357,6 +357,7 @@ export class CordisMemoryService extends Service {
         const llm = ctx.get('llm') as {
             stream(options: unknown): AsyncIterable<{
                 type: string;
+                text?: string;
                 textDelta?: string;
             }>;
             listProviders?: () => unknown;
@@ -434,8 +435,13 @@ export class CordisMemoryService extends Service {
                     signal,
                 });
                 for await (const chunk of stream) {
-                    if (chunk.type === 'text-delta' && typeof chunk.textDelta === 'string')
-                        chunks.push(chunk.textDelta);
+                    if (chunk.type === 'text-delta') {
+                        const text = typeof chunk.text === 'string'
+                            ? chunk.text
+                            : typeof chunk.textDelta === 'string' ? chunk.textDelta : '';
+                        if (text !== '')
+                            chunks.push(text);
+                    }
                 }
                 this.impl.noteLlmOutcome(selection.provider, selection.model, true);
                 return chunks.join('');
