@@ -75,10 +75,12 @@ import { analyzeQuery, entityBoost, intentBoost } from './retrieval/query-unders
 import { planAbstractions,                      } from './cognitive/abstract.js';
 import { emptyStats, updateStats, weightsFromStats,                                                           } from './retrieval/fusion-learner.js';
 import { appendDualProcessObservations, computeDualProcessStats, DUAL_PROCESS_TRACE_TTL_MS, normalizeDualProcessObservations,                                                                            } from './retrieval/dual-process-learner.js';
+                                                                                        
 import { EmbedKeepAlive } from './embed.js';
 import { MemoryEventBus } from './events.js';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
+import { performance } from 'node:perf_hooks';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -935,6 +937,9 @@ export function resolveConfig(config                    = {})                 {
                                  
                          
                   
+                        
+                       
+                                        
  
                                     
                            
@@ -942,6 +947,7 @@ export function resolveConfig(config                    = {})                 {
                                                                               
                      
                   
+                                    
  
                                        
                            
@@ -5308,7 +5314,13 @@ export class LocalMemoryService                             {
                                                       
                             
                                
+                              
+                                            
          ;
+        const explainEnabled = internal.explain === true;
+        const searchDiagnostics = internal.diagnostics;
+        const searchStartedAt = performance.now();
+        let belowFloorDropped = 0;
         const explicitSession = typeof internal.sessionId === 'string' && internal.sessionId !== '' ? internal.sessionId : undefined;
         const workingSetSession = asOf === undefined ? (explicitSession ?? this.rawSessionIdOf(internal.agent)) : undefined;
         const workingSetWeights = new Map                ();
@@ -5419,6 +5431,7 @@ export class LocalMemoryService                             {
             : this.cfg.dualProcess.minCoverage;
         const dualFast = shapingEnabled && this.cfg.dualProcess.enabled
             && asOf === undefined
+            && this.cfg.vector.enabled && this.cfg.vector.configured
             && fastLexical.length >= this.cfg.dualProcess.minCandidates
             && fastTop >= dualProcessThreshold;
         if (dualFast)
@@ -6294,8 +6307,11 @@ export class LocalMemoryService                             {
         const mergedIds           = [];
         const activationBreakdowns = new Map                             ();
         if (shapingEnabled) {
-            if (this.cfg.shaping.floor > 0)
+            if (this.cfg.shaping.floor > 0) {
+                const beforeFloor = shaped.length;
                 shaped = shaped.filter((c) => c.recallScore >= this.cfg.shaping.floor || fallbackIdSet.has(c.id) || associationExpandedIds.has(c.id) || eventExpandedIds.has(c.id));
+                belowFloorDropped = beforeFloor - shaped.length;
+            }
             if (this.cfg.shaping.dedupeThreshold > 0 && shaped.length > 1) {
                 const dedupe = semanticDedupe(shaped, this.cfg.shaping.dedupeThreshold);
                 shaped = dedupe.hits;
@@ -6345,6 +6361,14 @@ export class LocalMemoryService                             {
                     ? mmrSelect(shaped, this.cfg.shaping.mmrLambda, pickN)
                     : shaped.slice(0, pickN);
             }
+        }
+        const preRerankRank = new Map                ();
+        const preRerankScore = new Map                ();
+        if (explainEnabled) {
+            shaped.forEach((candidate, index) => {
+                preRerankRank.set(candidate.record.id, index);
+                preRerankScore.set(candidate.record.id, candidate.score);
+            });
         }
         const finalScores = new Map                (shaped.map((c) => [c.record.id, c.score]));
         let reranked = false;
@@ -6403,12 +6427,31 @@ export class LocalMemoryService                             {
                 || scopeTier(a.record.scope) - scopeTier(b.record.scope)
                 || a.record.id.localeCompare(b.record.id));
         }
-        const hits              = shaped.map((c) => ({
+        const hits              = shaped.map((c, index) => ({
             record: internal.touch === false ? c.record : touch(c.record),
             score: round4(finalScores.get(c.record.id) ?? c.score),
             ...(dualFast ? { fastPath: true } : {}),
             ...(candidates.get(c.record.id)?.graphExpanded === true ? { graphExpanded: true } : {}),
             ...(activationBreakdowns.has(c.record.id) ? { activation: activationBreakdowns.get(c.record.id) } : {}),
+            ...(explainEnabled ? {
+                trace: {
+                    ...(c.lexScore !== undefined || c.lexRatio !== undefined ? {
+                        lexical: {
+                            ...(c.lexScore !== undefined ? { score: round4(c.lexScore) } : {}),
+                            ...(c.lexRatio !== undefined ? { ratio: round4(c.lexRatio) } : {}),
+                        },
+                    } : {}),
+                    ...(c.vecScore !== undefined ? { vector: { score: round4(c.vecScore) } } : {}),
+                    graphExpanded: c.graphExpanded === true,
+                    recallScore: round4(c.recallScore),
+                    rank: index + 1,
+                    ...(preRerankRank.has(c.record.id) ? {
+                        rankBeforeRerank: preRerankRank.get(c.record.id)  + 1,
+                        scoreBeforeRerank: round4(preRerankScore.get(c.record.id) ),
+                    } : {}),
+                    ...(reranked ? { reranked: true } : {}),
+                },
+            } : {}),
         }));
         if (internal.touch !== false) {
             for (const hit of hits)
@@ -6434,6 +6477,18 @@ export class LocalMemoryService                             {
             ...(mergedIds.length > 0 ? { merged: mergedIds.length } : {}),
             ...(graphExpandedHits > 0 ? { graphExpanded: graphExpandedHits } : {}),
         });
+        if (searchDiagnostics !== undefined) {
+            searchDiagnostics.latencyMs = Math.round((performance.now() - searchStartedAt) * 100) / 100;
+            searchDiagnostics.fastPath = dualFast;
+            searchDiagnostics.vectorUsed = qvec?.[0] !== undefined;
+            searchDiagnostics.candidateCount = candidates.size;
+            searchDiagnostics.rankedCount = ranked.length;
+            searchDiagnostics.belowFloorDropped = belowFloorDropped;
+            searchDiagnostics.dedupeMerged = mergedIds.length;
+            searchDiagnostics.returned = recalled.length;
+            searchDiagnostics.effectiveMinCoverage = dualProcessThreshold;
+            searchDiagnostics.rerank = reranked ? (httpRerankActive ? 'http' : llmRerankActive ? 'llm' : 'none') : 'none';
+        }
         this.store.scheduleFlush();
         return recalled;
     }
@@ -6469,6 +6524,7 @@ export class LocalMemoryService                             {
             };
         }
         const vector = configured && embedded > 0 && this.embed.isHealthy;
+        const diagnostics                    = {};
         const hits = await this.search({
             text: input.text,
             scopes,
@@ -6480,6 +6536,8 @@ export class LocalMemoryService                             {
             shaping: false,
             vector,
             touch: false,
+            explain: true,
+            diagnostics,
         }                   
                             
                            
@@ -6488,6 +6546,8 @@ export class LocalMemoryService                             {
                                     
                                        
                              
+                             
+                                           
          );
         const vectorRan = vector && this.embed.isHealthy;
         return {
@@ -6496,6 +6556,7 @@ export class LocalMemoryService                             {
             ...(vectorRan ? {} : { reason: !configured ? 'vector-disabled'          : total === 0 ? 'no-records'          : embedded === 0 ? 'no-vectors'          : 'embed-failed'          }),
             embedded,
             total,
+            diagnostics,
         };
     }
             findById(id        )                           {

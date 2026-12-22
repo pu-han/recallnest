@@ -2049,7 +2049,12 @@ async function handle(ctx, routePath, req, res) {
                     }
                 }
                 const record = wireRecord(hit.record, scopeStore ?? { embedPending: new Map(), vectors: new Map() }, supersededBy);
-                return typeof hit.score === 'number' ? { ...record, score: hit.score } : record;
+                return {
+                    ...(typeof hit.score === 'number' ? { ...record, score: hit.score } : record),
+                    ...(hit.trace !== undefined ? { trace: hit.trace } : {}),
+                    ...(hit.fastPath === true ? { fastPath: true } : {}),
+                    ...(hit.activation !== undefined ? { activation: hit.activation } : {}),
+                };
             };
             let result;
             if (typeof memory.searchForPanel === 'function') {
@@ -2089,6 +2094,7 @@ async function handle(ctx, routePath, req, res) {
                     ...(result.reason !== undefined ? { reason: result.reason } : {}),
                     embedded: result.embedded ?? 0,
                     total: result.total ?? totalRecords,
+                    ...(result.diagnostics !== undefined ? { diagnostics: result.diagnostics } : {}),
                 },
             });
             return;

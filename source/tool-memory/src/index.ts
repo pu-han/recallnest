@@ -1,4 +1,4 @@
-import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimeline, resolveScopeRef, type EventGraph, type EventGraphFact, type EventGraphRecord } from '../../memory-local/src/kernel.ts';
+import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimeline, resolveScopeRef, type EventGraph, type EventGraphFact, type EventGraphRecord, type SearchDiagnostics, type SearchTrace } from '../../memory-local/src/kernel.ts';
 import type { MemoryScope } from 'dsh-memory';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -154,6 +154,7 @@ export interface MemoryToolService {
         graphExpanded?: boolean;
         fastPath?: boolean;
         activation?: Record<string, number>;
+        trace?: SearchTrace;
     }>>;
     forget(input: unknown): Promise<{
         removed: number;
@@ -1151,9 +1152,8 @@ export interface SearchHit {
     summary: string;
     deduped?: boolean;
     graphExpanded?: boolean;
-    explain?: {
+    explain?: SearchTrace & {
         fastPath?: boolean;
-        graphExpanded?: boolean;
         activation?: Record<string, number>;
     };
 }
@@ -1173,6 +1173,7 @@ export interface SearchResult {
     outOfScope?: {
         scopes: OutOfScopeScopeEntry[];
     };
+    diagnostics?: SearchDiagnostics;
 }
 function scopeDescriptions(service: MemoryToolService, agent: unknown): Map<string, string> {
     const out = new Map<string, string>();
@@ -1191,7 +1192,7 @@ function scopeDescriptions(service: MemoryToolService, agent: unknown): Map<stri
 export function memorySearchTool(opts: MemoryToolsOptions): ToolSpec<SearchArgs, SearchResult> {
     return {
         name: 'memory_search',
-        description: 'Search saved memories by keyword or meaning (lexical + local vector recall). Returns id/scope/kind/tags and a short summary; use memory_get for full content. Hits recovered by multi-hop graph expansion (not a direct keyword/vector match) are marked 联想 in the rendered output and carry graphExpanded=true. Pass explain=true to include fastPath / graphExpanded / activation breakdown diagnostics. Out-of-scope hits return only the list of scopes (name, hit count, purpose — no record summaries) in the outOfScope field instead of auto-raising approval; pass requestApproval=true only when those scopes are genuinely relevant.',
+        description: 'Search saved memories by keyword or meaning (lexical + local vector recall). Returns id/scope/kind/tags and a short summary; use memory_get for full content. Hits recovered by multi-hop graph expansion (not a direct keyword/vector match) are marked 联想 in the rendered output and carry graphExpanded=true. Pass explain=true to include fastPath / graphExpanded / activation breakdown, per-hit lexical/vector/graph scores and rerank rank changes, plus search diagnostics (latency, candidate counts, below-floor and dedupe drops, rerank path). Out-of-scope hits return only the list of scopes (name, hit count, purpose — no record summaries) in the outOfScope field instead of auto-raising approval; pass requestApproval=true only when those scopes are genuinely relevant.',
         parameters: {
             query: { type: 'string', required: true },
             scope: { type: 'string', description: SCOPE_DESCRIPTION },
@@ -1199,7 +1200,7 @@ export function memorySearchTool(opts: MemoryToolsOptions): ToolSpec<SearchArgs,
             includeSuperseded: { type: 'boolean', description: '默认 false；true 时把已被 supersede 的旧版本也返回（历史核对）' },
             summaryChars: { type: 'number', description: `每条摘要的字数上限（默认 ${DEFAULT_SUMMARY_CHARS}，20~2000）` },
             asOf: { type: 'string', description: '双时态检索时间点（ISO 时间或毫秒时间戳）：只返回该时刻存在且成立的记忆，例如「当时我相信什么」。省略 = 当前。已物理清理的墓碑无法恢复。' },
-            explain: { type: 'boolean', description: '默认 false；true 时每条命中附带 explain：是否走双过程快通道、是否图/时序补召回，以及激活场分解（相关/保持/效用/重要/置信/联想/contextBoost/最终分）。' },
+            explain: { type: 'boolean', description: '默认 false；true 时每条命中附带 explain：双过程路径、图/时序补召回、词法/向量/图贡献、重排前后名次与激活场分解；结果同时带 diagnostics：耗时、候选数、低分淘汰数、去重合并数与重排路径。' },
             description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
             requestApproval: { type: 'boolean', description: '默认 false：范围外命中只返回作用域清单（scope + 条数 + 用途，不含任何记忆内容），不自动弹审批；true = 立即向用户发起审批，允许的条目并入 records。确认这些作用域的用途确实与本次任务相关后再传 true。' },
         },
@@ -1233,6 +1234,8 @@ export function memorySearchTool(opts: MemoryToolsOptions): ToolSpec<SearchArgs,
             try {
                 const wantedTopK = args.topK !== undefined ? Math.min(20, Math.max(1, args.topK)) : undefined;
                 const asOf = parseAsOf(args.asOf);
+                const searchDiagnostics: SearchDiagnostics = {};
+                const searchStartedAt = Date.now();
                 const hits = await service.search({
                     text: args.query,
                     ...(asOf !== undefined ? { asOf } : {}),
@@ -1241,6 +1244,7 @@ export function memorySearchTool(opts: MemoryToolsOptions): ToolSpec<SearchArgs,
                     ...(scopes !== undefined ? { scopes } : {}),
                     topK: Math.min(60, Math.max(10, (wantedTopK ?? 10) * 3)),
                     ...(args.includeSuperseded === true ? { includeSuperseded: true } : {}),
+                    ...(args.explain === true ? { explain: true, diagnostics: searchDiagnostics } : {}),
                 });
                 const inside = hits.filter((hit) => recordAllowed(decide, policy, hit.record.scope, hit.record.kind));
                 const outside = hits.filter((hit) => !recordAllowed(decide, policy, hit.record.scope, hit.record.kind));
@@ -1278,6 +1282,7 @@ export function memorySearchTool(opts: MemoryToolsOptions): ToolSpec<SearchArgs,
                         }).graphExpanded === true ? { graphExpanded: true } : {}),
                         ...(args.explain === true ? {
                             explain: {
+                                ...((h as { trace?: SearchTrace }).trace ?? {}),
                                 ...((h as { fastPath?: boolean }).fastPath === true ? { fastPath: true } : {}),
                                 ...((h as { graphExpanded?: boolean }).graphExpanded === true ? { graphExpanded: true } : {}),
                                 ...((h as { activation?: Record<string, number> }).activation !== undefined
@@ -1324,6 +1329,11 @@ export function memorySearchTool(opts: MemoryToolsOptions): ToolSpec<SearchArgs,
                 if (wantedTopK !== undefined)
                     result.records = result.records.slice(0, wantedTopK);
                 applySummaryDedupe(opts, exec, result.records);
+                if (args.explain === true) {
+                    if (searchDiagnostics.latencyMs === undefined)
+                        searchDiagnostics.latencyMs = Date.now() - searchStartedAt;
+                    result.diagnostics = { ...searchDiagnostics, returned: result.records.length };
+                }
                 return result;
             }
             catch (error) {

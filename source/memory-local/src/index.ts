@@ -75,10 +75,12 @@ import { analyzeQuery, entityBoost, intentBoost } from './retrieval/query-unders
 import { planAbstractions, type AbstractionPlan } from './cognitive/abstract.ts';
 import { emptyStats, updateStats, weightsFromStats, type ChannelStats, type FusionChannel, type FusionWeights } from './retrieval/fusion-learner.ts';
 import { appendDualProcessObservations, computeDualProcessStats, DUAL_PROCESS_TRACE_TTL_MS, normalizeDualProcessObservations, type DualProcessObservation, type DualProcessStats, type DualRetrievalPath } from './retrieval/dual-process-learner.ts';
+import type { SearchDiagnostics, SearchTrace } from './retrieval/search-diagnostics.ts';
 import { EmbedKeepAlive } from './embed.ts';
 import { MemoryEventBus } from './events.ts';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
+import { performance } from 'node:perf_hooks';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -935,6 +937,9 @@ export function resolveConfig(config: MemoryLocalConfig = {}): ResolvedConfig {
 export interface PanelSearchHit {
     record: MemoryRecord;
     score: number;
+    trace?: SearchTrace;
+    fastPath?: boolean;
+    activation?: Record<string, number>;
 }
 export interface PanelSearchResult {
     hits: PanelSearchHit[];
@@ -942,6 +947,7 @@ export interface PanelSearchResult {
     reason?: 'vector-disabled' | 'no-vectors' | 'no-records' | 'embed-failed';
     embedded: number;
     total: number;
+    diagnostics?: SearchDiagnostics;
 }
 export interface VisibilityPolicyView {
     level: VisibilityLevel;
@@ -5308,7 +5314,13 @@ export class LocalMemoryService implements MemoryServiceApi {
             kinds?: Record<string, readonly string[]>;
             agent?: unknown;
             sessionId?: string;
+            explain?: boolean;
+            diagnostics?: SearchDiagnostics;
         };
+        const explainEnabled = internal.explain === true;
+        const searchDiagnostics = internal.diagnostics;
+        const searchStartedAt = performance.now();
+        let belowFloorDropped = 0;
         const explicitSession = typeof internal.sessionId === 'string' && internal.sessionId !== '' ? internal.sessionId : undefined;
         const workingSetSession = asOf === undefined ? (explicitSession ?? this.rawSessionIdOf(internal.agent)) : undefined;
         const workingSetWeights = new Map<string, number>();
@@ -5419,6 +5431,7 @@ export class LocalMemoryService implements MemoryServiceApi {
             : this.cfg.dualProcess.minCoverage;
         const dualFast = shapingEnabled && this.cfg.dualProcess.enabled
             && asOf === undefined
+            && this.cfg.vector.enabled && this.cfg.vector.configured
             && fastLexical.length >= this.cfg.dualProcess.minCandidates
             && fastTop >= dualProcessThreshold;
         if (dualFast)
@@ -6294,8 +6307,11 @@ export class LocalMemoryService implements MemoryServiceApi {
         const mergedIds: string[] = [];
         const activationBreakdowns = new Map<string, ActivationBreakdown>();
         if (shapingEnabled) {
-            if (this.cfg.shaping.floor > 0)
+            if (this.cfg.shaping.floor > 0) {
+                const beforeFloor = shaped.length;
                 shaped = shaped.filter((c) => c.recallScore >= this.cfg.shaping.floor || fallbackIdSet.has(c.id) || associationExpandedIds.has(c.id) || eventExpandedIds.has(c.id));
+                belowFloorDropped = beforeFloor - shaped.length;
+            }
             if (this.cfg.shaping.dedupeThreshold > 0 && shaped.length > 1) {
                 const dedupe = semanticDedupe(shaped, this.cfg.shaping.dedupeThreshold);
                 shaped = dedupe.hits;
@@ -6345,6 +6361,14 @@ export class LocalMemoryService implements MemoryServiceApi {
                     ? mmrSelect(shaped, this.cfg.shaping.mmrLambda, pickN)
                     : shaped.slice(0, pickN);
             }
+        }
+        const preRerankRank = new Map<string, number>();
+        const preRerankScore = new Map<string, number>();
+        if (explainEnabled) {
+            shaped.forEach((candidate, index) => {
+                preRerankRank.set(candidate.record.id, index);
+                preRerankScore.set(candidate.record.id, candidate.score);
+            });
         }
         const finalScores = new Map<string, number>(shaped.map((c) => [c.record.id, c.score]));
         let reranked = false;
@@ -6403,12 +6427,31 @@ export class LocalMemoryService implements MemoryServiceApi {
                 || scopeTier(a.record.scope) - scopeTier(b.record.scope)
                 || a.record.id.localeCompare(b.record.id));
         }
-        const hits: MemoryHit[] = shaped.map((c) => ({
+        const hits: MemoryHit[] = shaped.map((c, index) => ({
             record: internal.touch === false ? c.record : touch(c.record),
             score: round4(finalScores.get(c.record.id) ?? c.score),
             ...(dualFast ? { fastPath: true } : {}),
             ...(candidates.get(c.record.id)?.graphExpanded === true ? { graphExpanded: true } : {}),
             ...(activationBreakdowns.has(c.record.id) ? { activation: activationBreakdowns.get(c.record.id) } : {}),
+            ...(explainEnabled ? {
+                trace: {
+                    ...(c.lexScore !== undefined || c.lexRatio !== undefined ? {
+                        lexical: {
+                            ...(c.lexScore !== undefined ? { score: round4(c.lexScore) } : {}),
+                            ...(c.lexRatio !== undefined ? { ratio: round4(c.lexRatio) } : {}),
+                        },
+                    } : {}),
+                    ...(c.vecScore !== undefined ? { vector: { score: round4(c.vecScore) } } : {}),
+                    graphExpanded: c.graphExpanded === true,
+                    recallScore: round4(c.recallScore),
+                    rank: index + 1,
+                    ...(preRerankRank.has(c.record.id) ? {
+                        rankBeforeRerank: preRerankRank.get(c.record.id)! + 1,
+                        scoreBeforeRerank: round4(preRerankScore.get(c.record.id)!),
+                    } : {}),
+                    ...(reranked ? { reranked: true } : {}),
+                },
+            } : {}),
         }));
         if (internal.touch !== false) {
             for (const hit of hits)
@@ -6434,6 +6477,18 @@ export class LocalMemoryService implements MemoryServiceApi {
             ...(mergedIds.length > 0 ? { merged: mergedIds.length } : {}),
             ...(graphExpandedHits > 0 ? { graphExpanded: graphExpandedHits } : {}),
         });
+        if (searchDiagnostics !== undefined) {
+            searchDiagnostics.latencyMs = Math.round((performance.now() - searchStartedAt) * 100) / 100;
+            searchDiagnostics.fastPath = dualFast;
+            searchDiagnostics.vectorUsed = qvec?.[0] !== undefined;
+            searchDiagnostics.candidateCount = candidates.size;
+            searchDiagnostics.rankedCount = ranked.length;
+            searchDiagnostics.belowFloorDropped = belowFloorDropped;
+            searchDiagnostics.dedupeMerged = mergedIds.length;
+            searchDiagnostics.returned = recalled.length;
+            searchDiagnostics.effectiveMinCoverage = dualProcessThreshold;
+            searchDiagnostics.rerank = reranked ? (httpRerankActive ? 'http' : llmRerankActive ? 'llm' : 'none') : 'none';
+        }
         this.store.scheduleFlush();
         return recalled;
     }
@@ -6469,6 +6524,7 @@ export class LocalMemoryService implements MemoryServiceApi {
             };
         }
         const vector = configured && embedded > 0 && this.embed.isHealthy;
+        const diagnostics: SearchDiagnostics = {};
         const hits = await this.search({
             text: input.text,
             scopes,
@@ -6480,6 +6536,8 @@ export class LocalMemoryService implements MemoryServiceApi {
             shaping: false,
             vector,
             touch: false,
+            explain: true,
+            diagnostics,
         } as MemoryQuery & {
             vector: boolean;
             touch: boolean;
@@ -6488,6 +6546,8 @@ export class LocalMemoryService implements MemoryServiceApi {
             includeDormant: boolean;
             includeTombstoned: boolean;
             shaping: boolean;
+            explain: boolean;
+            diagnostics: SearchDiagnostics;
         });
         const vectorRan = vector && this.embed.isHealthy;
         return {
@@ -6496,6 +6556,7 @@ export class LocalMemoryService implements MemoryServiceApi {
             ...(vectorRan ? {} : { reason: !configured ? 'vector-disabled' as const : total === 0 ? 'no-records' as const : embedded === 0 ? 'no-vectors' as const : 'embed-failed' as const }),
             embedded,
             total,
+            diagnostics,
         };
     }
     private findById(id: string): MemoryRecord | undefined {

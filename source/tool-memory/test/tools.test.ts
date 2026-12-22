@@ -57,15 +57,57 @@ test('memory_search explain: 返回路径与激活场分解，默认不返回', 
         score: 0.9, relevance: 0.8, retention: 0.7, utility: 0.2,
         importance: 0.5, confidence: 0.9, association: 0.1, contextBoost: 1.1,
     };
+    const trace = {
+        lexical: { score: 0.8, ratio: 0.9 },
+        vector: { score: 0.7 },
+        graphExpanded: true,
+        recallScore: 0.75,
+        rank: 1,
+        rankBeforeRerank: 2,
+        scoreBeforeRerank: 0.6,
+        reranked: true,
+    };
     const explained = {
         ...service,
-        search: async () => [{ record, score: 0.9, fastPath: true, graphExpanded: true, activation }],
+        search: async (input: unknown) => {
+            const diagnostics = (input as { diagnostics?: Record<string, unknown> }).diagnostics;
+            if (diagnostics !== undefined) {
+                Object.assign(diagnostics, {
+                    latencyMs: 1.23,
+                    fastPath: true,
+                    vectorUsed: true,
+                    candidateCount: 5,
+                    rankedCount: 5,
+                    belowFloorDropped: 1,
+                    dedupeMerged: 1,
+                    returned: 0,
+                    rerank: 'http',
+                });
+            }
+            return [{ record, score: 0.9, fastPath: true, graphExpanded: true, activation, trace }];
+        },
     };
     const tool = memorySearchTool({ getService: () => explained });
     const result = await tool.execute({ query: 'pnpm', explain: true });
-    assert.deepEqual(result.records[0]!.explain, { fastPath: true, graphExpanded: true, activation });
+    assert.deepEqual(result.records[0]!.explain, { ...trace, fastPath: true, graphExpanded: true, activation });
+    assert.deepEqual(result.diagnostics, {
+        latencyMs: 1.23,
+        fastPath: true,
+        vectorUsed: true,
+        candidateCount: 5,
+        rankedCount: 5,
+        belowFloorDropped: 1,
+        dedupeMerged: 1,
+        returned: 1,
+        rerank: 'http',
+    });
     const text = renderSearchResult(result, label);
     assert.match(text, /双过程快通道/);
+    assert.match(text, /词法 0\.80（覆盖 90%）/);
+    assert.match(text, /向量 0\.70/);
+    assert.match(text, /名次 2→1/);
+    assert.match(text, /检索诊断：耗时 1\.2ms/);
+    assert.match(text, /低分淘汰 1/);
     assert.match(text, /激活分解/);
     const plain = await memorySearchTool({ getService: () => service }).execute({ query: 'pnpm' });
     assert.equal(plain.records[0]!.explain, undefined);

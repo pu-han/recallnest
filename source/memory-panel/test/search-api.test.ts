@@ -77,6 +77,11 @@ test('面板 /search:向量未启用时按词法降级,并如实报告 mode/reas
         assert.equal(value.hits.length, 1);
         assert.match(value.hits[0].content, /发布流程/);
         assert.equal(typeof value.hits[0].score, 'number', '词法排序分也保留,面板用来显示相关度');
+        assert.equal(typeof value.hits[0].trace?.lexical?.ratio, 'number', '面板结果带词法贡献与覆盖');
+        assert.equal(typeof value.hits[0].trace?.rank, 'number', '面板结果带最终名次');
+        assert.equal(typeof value.diagnostics?.latencyMs, 'number', '面板结果带检索耗时');
+        assert.equal(value.diagnostics?.vectorUsed, false);
+        assert.equal(value.diagnostics?.returned, 1);
     }
     finally {
         svc.flushSync();

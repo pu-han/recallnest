@@ -1305,13 +1305,34 @@ test('记录页语义检索:开关、/search 请求、结果说明与相关度�
             install: installIdle({ installed: true }),
         },
     };
-    const hits = [{ ...makeRecord({ id: 'mem-1', scope: 'project:C:/demo', content: '发布前检查 devcred 凭据' }), score: 0.8 }];
+    const hits = [{
+        ...makeRecord({ id: 'mem-1', scope: 'project:C:/demo', content: '发布前检查 devcred 凭据' }),
+        score: 0.8,
+        trace: {
+            lexical: { score: 0.82, ratio: 0.9 },
+            vector: { score: 0.77 },
+            recallScore: 0.8,
+            rank: 1,
+            rankBeforeRerank: 2,
+            reranked: true,
+        },
+    }];
+    const diagnostics = {
+        latencyMs: 3.4,
+        candidateCount: 9,
+        returned: 1,
+        belowFloorDropped: 2,
+        dedupeMerged: 1,
+        vectorUsed: true,
+        fastPath: false,
+        rerank: 'none',
+    };
     const calls: string[] = [];
     (globalThis as Record<string, unknown>).fetch = async (url: unknown) => {
         const u = String(url);
         calls.push(u);
         if (u.includes('/search'))
-            return { status: 200, json: async () => ({ ok: true, value: { hits, mode: 'vector', embedded: 2, total: 2 } }) };
+            return { status: 200, json: async () => ({ ok: true, value: { hits, mode: 'vector', embedded: 2, total: 2, diagnostics } }) };
         if (u.includes('/status'))
             return { status: 200, json: async () => ({ ok: true, value: state }) };
         return { status: 200, json: async () => ({ ok: true, value: { records: [] } }) };
@@ -1356,6 +1377,16 @@ test('记录页语义检索:开关、/search 请求、结果说明与相关度�
     assert.ok(text.includes('向量覆盖 2/2 条'), '向量覆盖率');
     assert.ok(text.includes('得分 0.80'), '结果卡显示检索得分');
     assert.match(text, /发布前检查 devcred 凭据/, '命中内容来自 /search');
+    assert.ok(text.includes('耗时 3.4ms') && text.includes('候选 9'), '搜索栏展示检索诊断');
+    const head = collect(current).find((n) => String(n.props?.className ?? '').includes('rec-head'));
+    assert.ok(head, '结果卡有可展开的头部');
+    (head!.props!.onClick as () => void)();
+    await flush();
+    const expandedText = textOf(current);
+    assert.match(expandedText, /检索解释/);
+    assert.match(expandedText, /词法 0\.82（覆盖 90%）/);
+    assert.match(expandedText, /向量 0\.77/);
+    assert.match(expandedText, /名次 2→1/);
     const pressed = findSemanticToggle();
     assert.equal(pressed!.props?.['aria-checked'], true, '开关状态跟随');
     assert.ok(String(pressed!.props?.className).split(/\s+/).includes('on'), '开启态加上 .on(轨道变品牌色)');

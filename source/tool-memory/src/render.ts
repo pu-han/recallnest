@@ -18,6 +18,21 @@ function explainLine(hit: SearchResult['records'][number]): string {
         parts.push('双过程快通道（跳过语义向量检索）');
     if (explain.graphExpanded === true)
         parts.push('图/时序补召回');
+    const num = (value: unknown): string => typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '?';
+    if (explain.lexical !== undefined) {
+        const ratio = explain.lexical.ratio;
+        parts.push(`词法 ${num(explain.lexical.score)}${typeof ratio === 'number' ? `（覆盖 ${Math.round(ratio * 100)}%）` : ''}`);
+    }
+    if (explain.vector !== undefined)
+        parts.push(`向量 ${num(explain.vector.score)}`);
+    if (explain.recallScore !== undefined)
+        parts.push(`相关 ${num(explain.recallScore)}`);
+    if (explain.rankBeforeRerank !== undefined && explain.rank !== undefined)
+        parts.push(`名次 ${explain.rankBeforeRerank}→${explain.rank}${explain.reranked === true ? '（重排）' : ''}`);
+    else if (explain.rank !== undefined)
+        parts.push(`名次 #${explain.rank}`);
+    if (explain.scoreBeforeRerank !== undefined && explain.reranked === true)
+        parts.push(`重排前分 ${num(explain.scoreBeforeRerank)}→${hit.score.toFixed(2)}`);
     const activation = explain.activation;
     if (activation !== undefined) {
         const n = (key: string): string => {
@@ -27,6 +42,30 @@ function explainLine(hit: SearchResult['records'][number]): string {
         parts.push(`激活分解 score=${n('score')} 相关=${n('relevance')} 保持=${n('retention')} 效用=${n('utility')} 重要=${n('importance')} 置信=${n('confidence')} 联想=${n('association')} 情境=${n('contextBoost')}`);
     }
     return parts.join('；');
+}
+function diagnosticsLine(diagnostics: SearchResult['diagnostics']): string {
+    if (diagnostics === undefined)
+        return '';
+    const parts: string[] = [];
+    if (typeof diagnostics.latencyMs === 'number')
+        parts.push(`耗时 ${diagnostics.latencyMs.toFixed(1)}ms`);
+    if (typeof diagnostics.candidateCount === 'number')
+        parts.push(`候选 ${diagnostics.candidateCount}`);
+    if (typeof diagnostics.returned === 'number')
+        parts.push(`返回 ${diagnostics.returned}`);
+    if (typeof diagnostics.belowFloorDropped === 'number')
+        parts.push(`低分淘汰 ${diagnostics.belowFloorDropped}`);
+    if (typeof diagnostics.dedupeMerged === 'number')
+        parts.push(`去重合并 ${diagnostics.dedupeMerged}`);
+    if (diagnostics.fastPath === true)
+        parts.push('快通道');
+    if (typeof diagnostics.effectiveMinCoverage === 'number')
+        parts.push(`阈值 ${diagnostics.effectiveMinCoverage.toFixed(2)}`);
+    if (diagnostics.vectorUsed === false)
+        parts.push('未用向量');
+    if (diagnostics.rerank !== undefined && diagnostics.rerank !== 'none')
+        parts.push(`重排 ${diagnostics.rerank}`);
+    return parts.length === 0 ? '' : `检索诊断：${parts.join(' · ')}`;
 }
 export function renderWithheldNote(withheld: WithheldInfo | undefined): string {
     if (withheld === undefined || withheld.count <= 0)
@@ -78,9 +117,10 @@ export function renderSearchResult(value: SearchResult, label: ScopeLabel): stri
         : renderWithheldNote(value.withheld);
     if (value.records.length === 0) {
         const hint = value.coverage?.covered === false && value.coverage.hint !== undefined ? value.coverage.hint : '';
-        if (note === '' && index === '' && hint === '')
+        const diagnostics = diagnosticsLine(value.diagnostics);
+        if (note === '' && index === '' && hint === '' && diagnostics === '')
             return '没有找到相关记忆。';
-        return [`没有找到可见范围内的相关记忆。`, hint, index, note].filter((part) => part !== '').join('\n\n');
+        return ['没有找到可见范围内的相关记忆。', hint, index, note, diagnostics].filter((part) => part !== '').join('\n\n');
     }
     const shown: string[] = [];
     const bare: string[] = [];
@@ -96,7 +136,8 @@ export function renderSearchResult(value: SearchResult, label: ScopeLabel): stri
     }
     const body = [shown.join('\n'), bare.join('\n')].filter((part) => part !== '').join('\n\n');
     const coverageNote = value.coverage?.covered === false && value.coverage.hint !== undefined ? value.coverage.hint : '';
-    const tail = [bare.length > 0 ? DEDUPE_NOTE : '', index, note, coverageNote].filter((part) => part !== '').join('\n\n');
+    const diagnostics = diagnosticsLine(value.diagnostics);
+    const tail = [bare.length > 0 ? DEDUPE_NOTE : '', index, note, coverageNote, diagnostics].filter((part) => part !== '').join('\n\n');
     return tail === '' ? body : `${body}\n\n${tail}`;
 }
 export function renderListResult(value: ListResult, label: ScopeLabel): string {

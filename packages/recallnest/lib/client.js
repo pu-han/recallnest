@@ -799,6 +799,55 @@ window.__ModuleLoader__.load({
         function isExpired(rec) {
             return rec && rec.expiredAt !== null && rec.expiredAt !== undefined && Number(rec.expiredAt) < Date.now();
         }
+        function fmtScore(value) {
+            return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
+        }
+        function traceSummary(trace) {
+            if (!trace)
+                return '';
+            const parts = [];
+            if (trace.lexical) {
+                const ratio = trace.lexical.ratio;
+                parts.push(`词法 ${fmtScore(trace.lexical.score)}${typeof ratio === 'number' ? `（覆盖 ${Math.round(ratio * 100)}%）` : ''}`);
+            }
+            if (trace.vector)
+                parts.push(`向量 ${fmtScore(trace.vector.score)}`);
+            if (trace.graphExpanded === true)
+                parts.push('图补召回');
+            if (typeof trace.recallScore === 'number')
+                parts.push(`相关 ${fmtScore(trace.recallScore)}`);
+            if (typeof trace.rankBeforeRerank === 'number' && typeof trace.rank === 'number' && trace.rankBeforeRerank !== trace.rank)
+                parts.push(`名次 ${trace.rankBeforeRerank}→${trace.rank}`);
+            else if (typeof trace.rank === 'number')
+                parts.push(`名次 #${trace.rank}`);
+            if (trace.reranked === true)
+                parts.push('重排');
+            return parts.join(' · ');
+        }
+        function diagnosticsSummary(diag) {
+            if (!diag)
+                return '';
+            const parts = [];
+            if (typeof diag.latencyMs === 'number')
+                parts.push(`耗时 ${Number(diag.latencyMs).toFixed(1)}ms`);
+            if (typeof diag.candidateCount === 'number')
+                parts.push(`候选 ${diag.candidateCount}`);
+            if (typeof diag.returned === 'number')
+                parts.push(`返回 ${diag.returned}`);
+            if (typeof diag.belowFloorDropped === 'number')
+                parts.push(`低分淘汰 ${diag.belowFloorDropped}`);
+            if (typeof diag.dedupeMerged === 'number')
+                parts.push(`去重合并 ${diag.dedupeMerged}`);
+            if (diag.fastPath === true)
+                parts.push('快通道');
+            if (typeof diag.effectiveMinCoverage === 'number')
+                parts.push(`阈值 ${Number(diag.effectiveMinCoverage).toFixed(2)}`);
+            if (diag.vectorUsed === false)
+                parts.push('未用向量');
+            if (diag.rerank && diag.rerank !== 'none')
+                parts.push(`重排 ${diag.rerank}`);
+            return parts.join(' · ');
+        }
         const SESSION_SHORT_ID_CHARS = 16;
         function sessionShortId(sessionId) {
             return String(sessionId === null || sessionId === undefined ? '' : sessionId).slice(0, SESSION_SHORT_ID_CHARS);
@@ -1284,6 +1333,8 @@ window.__ModuleLoader__.load({
                         ? h('div', { className: 'tags' }, rec.tags.map((tag) => h('span', { className: 'tag', key: tag }, tag)))
                         : null, rec.triggers && rec.triggers.length > 0
                         ? h('div', { className: 'tags' }, h('span', { className: 'meta-label' }, '触发'), rec.triggers.map((trigger) => h('span', { className: 'tag', key: trigger }, trigger)))
+                        : null, rec.trace
+                        ? h('div', { className: 'meta' }, h('span', { className: 'meta-label' }, '检索解释'), h('span', null, traceSummary(rec.trace)))
                         : null, rec.expiredAt
                         ? h('div', { className: 'meta' }, h('span', { className: 'meta-label' }, '过期'), h('span', { className: isExpired(rec) ? 'meta-done' : '' }, `${fmtTime(rec.expiredAt)}（${expiryText(rec.expiredAt)}）`))
                         : null))
@@ -4636,6 +4687,7 @@ window.__ModuleLoader__.load({
                             embedded: Number(listVal.embedded) || 0,
                             total: Number(listVal.total) || 0,
                             query: qq.trim(),
+                            diagnostics: listVal.diagnostics,
                         }
                         : null);
                     setScopes(status.scopes);
@@ -5113,7 +5165,7 @@ window.__ModuleLoader__.load({
                     ? h('span', { className: 'muted' }, `向量覆盖 ${searchInfo.embedded}/${searchInfo.total} 条`)
                     : h('span', { className: 'muted' }, searchInfo.reason === 'no-records'
                         ? '该作用域没有记录'
-                        : `${fallbackReason[searchInfo.reason] || '向量不可用'}，本次按关键词排序`))
+                        : `${fallbackReason[searchInfo.reason] || '向量不可用'}，本次按关键词排序`), searchInfo.diagnostics ? h('span', { className: 'muted' }, diagnosticsSummary(searchInfo.diagnostics)) : null)
                 : semantic
                     ? h('div', { className: 'search-note' }, h('span', { className: 'muted' }, '输入一句话描述你要找的记忆，按回车开始语义检索。'))
                     : null;
