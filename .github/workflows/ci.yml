@@ -30,8 +30,8 @@ jobs:
           node --version
           uname -a
 
-      # 五层验收：全量测试 → 单包构建（产物与源码不同步是本项目最容易犯的错）
-      # → 面板 API 冒烟（临时记忆库）→ 向量后端实测 → 真实向量检索基线。
+      # 验收链：全量测试 → 单包构建（产物与源码不同步是本项目最容易犯的错）
+      # → 面板 API 冒烟（临时记忆库）→ 向量后端实测 → 真实向量检索基线 → 双过程 A/B 门禁。
       # CI 上没有本机 llama-server，向量相关步骤自动 SKIP（不是失败）。
       - name: 安装校验依赖（check:dead 需要 TypeScript）
         run: npm install --no-audit --no-fund --ignore-scripts

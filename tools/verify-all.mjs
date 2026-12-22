@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 全功能验收：全量测试 → 单包构建 → 安装验证 → 面板 API 冒烟 → 向量后端实测 → 真实向量检索基线。
+ * 全功能验收：全量测试 → 单包构建 → 安装验证 → 面板 API 冒烟 → 向量后端实测 → 真实向量检索基线 → 双过程 A/B 门禁。
  * 用临时目录，不碰真实记忆库、不下载东西；任一失败退出码非 0。
  * 用法：npm run verify:all
  */
@@ -190,7 +190,17 @@ async function stepVector() {
     const ok = result.status === 0
     report('vector-semantic', '真实向量检索基线', ok ? 'PASS' : 'FAIL',
       ok ? 'live bge-m3 语义基线通过' : output.trim().split('\n').slice(-4).join(' / '))
-    return ok
+    if (!ok)
+      return false
+    const dual = run([
+      '--experimental-strip-types', 'tools/eval/dual-process.mjs',
+      '--check', '--quiet', '--endpoint', endpoint,
+    ], { timeoutMs: 300_000 })
+    const dualOutput = `${dual.stdout ?? ''}${dual.stderr ?? ''}`
+    const dualOk = dual.status === 0
+    report('dual-process', '双过程 A/B 门禁', dualOk ? 'PASS' : 'FAIL',
+      dualOk ? '快通道触发且无超容差召回损失' : dualOutput.trim().split('\n').slice(-4).join(' / '))
+    return dualOk
   }
   catch (error) {
     report('vector-semantic', '真实向量检索基线', 'FAIL', `无法运行：${error?.message ?? error}`)
