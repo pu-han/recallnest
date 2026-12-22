@@ -35,6 +35,7 @@ import { calibrationReport,                                                  } f
 import { buildEventGraph, queryEventTimeline,                                      } from './cognitive/event-graph.js';
 import { resolveCapabilitySnapshot,                                                                               } from './capability.js';
 import { ChangeCoalescer } from './change-coalescer.js';
+import { LlmCircuitBreaker } from './llm-circuit.js';
 import { EntityIndex } from './retrieval/entity-index.js';
 import { acquireInstanceLock, releaseInstanceLock } from './instance-lock.js';
 import { inferMemoryType, parseMemoryType, typeIntentBoost,                 } from './cognitive/memory-type.js';
@@ -1644,6 +1645,7 @@ export class LocalMemoryService                             {
             rerankCache = new RerankCache();
             llmInvoke                   = null;
             llmModelLabel               = () => 'current';
+                     llmCircuit = new LlmCircuitBreaker();
             llmCapabilityProvider                                    = null;
             capabilityListeners = new Set                                        ();
             capabilityRevision = 0;
@@ -3640,6 +3642,14 @@ export class LocalMemoryService                             {
             return { available: false, reason: 'llm-unavailable', source: 'none' };
         try {
             const llm = this.llmCapabilityProvider();
+            if (llm.available && llm.provider !== undefined && llm.model !== undefined
+                && !this.llmCircuit.allow(llm.provider, llm.model)) {
+                return {
+                    ...llm,
+                    available: false,
+                    reason: 'llm-circuit-open',
+                };
+            }
             return {
                 ...llm,
                 ...(llm.available ? {} : { reason: llm.reason ?? 'llm-unavailable' }),
@@ -3655,6 +3665,16 @@ export class LocalMemoryService                             {
     }
     setLlmInvoke(invoke                  )       {
         this.llmInvoke = invoke;
+    }
+    llmCallAllowed(provider        , model        )          {
+        return this.llmCircuit.allow(provider, model);
+    }
+    noteLlmOutcome(provider        , model        , ok         )       {
+        const changed = ok
+            ? this.llmCircuit.success(provider, model)
+            : this.llmCircuit.failure(provider, model);
+        if (changed)
+            this.refreshCapabilities(ok ? 'llm:circuit-closed' : 'llm:circuit-open');
     }
     setLlmModelLabel(label              )       {
         this.llmModelLabel = label;

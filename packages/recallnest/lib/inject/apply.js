@@ -57,6 +57,8 @@ import { runInduction } from './induction.js';
                         
                        
                                       
+                                                              
+                                                                        
                                                      
                                              
                                             
@@ -227,6 +229,29 @@ export function apply(ctx         , config                     = {}) {
                          
                       
                 ) => resolveLlmRoute(settingsOf().llm, () => hostModelFor(sessionId));
+    const guardedLlmStream = (options   
+                         
+                      
+                               
+     )                     => (async function* () {
+        const memory = ctx.get('memory')                                ;
+        if (memory?.llmCallAllowed !== undefined && !memory.llmCallAllowed(options.provider, options.model))
+            throw new Error('llm_circuit_open');
+        const llmService = ctx.get('llm')     
+                                                               
+                     ;
+        if (typeof llmService?.stream !== 'function')
+            throw new Error('llm_unavailable');
+        try {
+            for await (const chunk of llmService.stream(options))
+                yield chunk;
+            memory?.noteLlmOutcome?.(options.provider, options.model, true);
+        }
+        catch (error) {
+            memory?.noteLlmOutcome?.(options.provider, options.model, false);
+            throw error;
+        }
+    })();
     const recallCfg = ()               => {
         const settings = settingsOf().recall;
         return { enabled: enabled && settings.enabled, topK: settings.topK, tokenBudget: settings.tokenBudget };
@@ -947,7 +972,7 @@ export function apply(ctx         , config                     = {}) {
                     ...(probe !== undefined ? { probe } : {}),
                     daily,
                     ...(typeof llm?.stream === 'function'
-                        ? { stream: (options) => llm.stream (options) }
+                        ? { stream: guardedLlmStream }
                         : {}),
                     ...(typeof memory?.save === 'function'
                         ? { save: (input) => memory.save (input) }
@@ -1133,7 +1158,7 @@ export function apply(ctx         , config                     = {}) {
                     settings,
                     input,
                     defaultSelection: () => currentModelFor(sessionId),
-                    stream: (options) => llm.stream (options),
+                    stream: guardedLlmStream,
                 });
                 if (tuneOutcome.status === 'skipped') {
                     auditTune('skipped', tuneOutcome.reasonCode);
@@ -1242,7 +1267,7 @@ export function apply(ctx         , config                     = {}) {
                     now: Date.now(),
                     scope: group.scope,
                     defaultSelection: () => currentModelFor(sessionId),
-                    stream: (options) => llm.stream (options),
+                    stream: guardedLlmStream,
                     save: (input) => memory.save (input),
                     audit: (entry) => {
                         recordAudit({
@@ -1329,7 +1354,7 @@ export function apply(ctx         , config                     = {}) {
                     now: Date.now(),
                     scope: group.scope,
                     defaultSelection: () => currentModelFor(sessionId),
-                    stream: (options) => llm.stream (options),
+                    stream: guardedLlmStream,
                     save: (input) => memory.save (input),
                     audit: (entry) => {
                         recordAudit({

@@ -420,21 +420,30 @@ export class CordisMemoryService extends Service {
             const selection = resolveMemorySelection();
             if (selection === undefined)
                 return '';
-            const chunks: string[] = [];
-            const stream = llm.stream({
-                provider: selection.provider,
-                model: selection.model,
-                system,
-                messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-                maxTokens: 300,
-                temperature: 0,
-                signal,
-            });
-            for await (const chunk of stream) {
-                if (chunk.type === 'text-delta' && typeof chunk.textDelta === 'string')
-                    chunks.push(chunk.textDelta);
+            if (!this.impl.llmCallAllowed(selection.provider, selection.model))
+                return '';
+            try {
+                const chunks: string[] = [];
+                const stream = llm.stream({
+                    provider: selection.provider,
+                    model: selection.model,
+                    system,
+                    messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+                    maxTokens: 300,
+                    temperature: 0,
+                    signal,
+                });
+                for await (const chunk of stream) {
+                    if (chunk.type === 'text-delta' && typeof chunk.textDelta === 'string')
+                        chunks.push(chunk.textDelta);
+                }
+                this.impl.noteLlmOutcome(selection.provider, selection.model, true);
+                return chunks.join('');
             }
-            return chunks.join('');
+            catch (error) {
+                this.impl.noteLlmOutcome(selection.provider, selection.model, false);
+                throw error;
+            }
         });
     }
     save(input: MemorySaveInput): Promise<MemoryRecord> {
@@ -466,6 +475,12 @@ export class CordisMemoryService extends Service {
     }
     probeCapabilities(force = false): ReturnType<LocalMemoryService['probeCapabilities']> {
         return this.impl.probeCapabilities(force);
+    }
+    llmCallAllowed(provider: string, model: string): ReturnType<LocalMemoryService['llmCallAllowed']> {
+        return this.impl.llmCallAllowed(provider, model);
+    }
+    noteLlmOutcome(provider: string, model: string, ok: boolean): ReturnType<LocalMemoryService['noteLlmOutcome']> {
+        return this.impl.noteLlmOutcome(provider, model, ok);
     }
     subscribeCapabilities(listener: Parameters<LocalMemoryService['subscribeCapabilities']>[0]): ReturnType<LocalMemoryService['subscribeCapabilities']> {
         return this.impl.subscribeCapabilities(listener);

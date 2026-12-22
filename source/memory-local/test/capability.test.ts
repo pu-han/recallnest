@@ -155,3 +155,37 @@ test('能力主动探针：健康变化触发重算，TTL 内去重，force 可�
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('能力熔断：LLM 连续失败后快照降级，成功后恢复', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-capability-circuit-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    try {
+        svc.setLlmCapabilityProvider(() => ({ available: true, provider: 'host', model: 'm', source: 'current' }));
+        svc.updateInjectSettings({ extract: { enabled: true } });
+        assert.equal(svc.capabilities().llm.available, true);
+        assert.equal(svc.capabilities().mode, 'llm-only');
+        svc.noteLlmOutcome('host', 'm', false);
+        svc.noteLlmOutcome('host', 'm', false);
+        svc.noteLlmOutcome('host', 'm', false);
+        const open = svc.capabilities();
+        assert.equal(svc.llmCallAllowed('host', 'm'), false);
+        assert.equal(open.llm.available, false);
+        assert.equal(open.llm.reason, 'llm-circuit-open');
+        assert.equal(open.mode, 'minimal');
+        assert.equal(open.features.extract?.available, false);
+        assert.equal(open.features.extract?.reason, 'llm-circuit-open');
+        svc.noteLlmOutcome('host', 'm', true);
+        const closed = svc.capabilities();
+        assert.equal(closed.llm.available, true);
+        assert.equal(closed.llm.reason, undefined);
+        assert.equal(closed.mode, 'llm-only');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
