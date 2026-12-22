@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildEventGraph, causalDescendants, queryEventTimeline } from '../src/cognitive/event-graph.ts';
+import { buildEventGraph, causalDescendants, queryEventTimeline, queryEventTimelinePage } from '../src/cognitive/event-graph.ts';
 import { LocalMemoryService } from '../src/index.ts';
 test('事件图谱：Episode/Event/Fact、因果边、有效期与时间线查询', () => {
     const graph = buildEventGraph([
@@ -22,6 +22,13 @@ test('事件图谱：Episode/Event/Fact、因果边、有效期与时间线查�
     assert.deepEqual(queryEventTimeline(graph, { causesOf: 'a' }).map((fact) => fact.id), ['b']);
     assert.deepEqual(queryEventTimeline(graph, { from: 1500, to: 2500 }).map((fact) => fact.id), ['b']);
     assert.deepEqual(queryEventTimeline(graph, { limit: 1 }).map((fact) => fact.id), ['a']);
+    const page = queryEventTimelinePage(graph, { limit: 1, offset: 1 });
+    assert.deepEqual(page.facts.map((fact) => fact.id), ['b']);
+    assert.equal(page.total, 3);
+    assert.equal(page.offset, 1);
+    assert.equal(page.limit, 1);
+    assert.equal(page.hasMore, true);
+    assert.equal(queryEventTimelinePage(graph, { limit: 1, offset: 2 }).hasMore, false);
 });
 test('事件图谱：save 支持 episodeId/eventAt/causes/validFrom/validUntil，检索按有效期与情景/因果补召回', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-eventgraph-'));
@@ -77,6 +84,29 @@ test('时序图：同一 episode 的补召回按距种子事件的时间远近�
         assert.ok(ids.includes(near.id), '同 episode 的邻近动作应被补召回');
         assert.ok(ids.includes(far.id), '同 episode 的远期动作也应保留为候选');
         assert.ok(ids.indexOf(near.id) < ids.indexOf(far.id), '时间更近的动作应排在远期动作之前');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+test('事件图谱缓存：重复读取复用，access-touch 不失效，事件字段变化才重建', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-eventgraph-cache-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir, scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    try {
+        const seed = await svc.save({ scope: 'global', kind: 'fact', content: 'cache seed 触发事件', episodeId: 'ep-cache', eventAt: 1000 });
+        const first = svc.eventGraph();
+        assert.strictEqual(svc.eventGraph(), first, '无变更时应复用同一份事件图');
+        await svc.search({ text: 'cache seed', scopes: ['global'], topK: 5 });
+        assert.strictEqual(svc.eventGraph(), first, '只更新访问计数/强度不应让事件图缓存失效');
+        const next = await svc.save({ scope: 'global', kind: 'fact', content: 'cache seed 后续动作', episodeId: 'ep-cache', eventAt: 2000 });
+        const rebuilt = svc.eventGraph();
+        assert.notStrictEqual(rebuilt, first, '事件字段变化后必须重建');
+        assert.ok(rebuilt.facts.some((fact) => fact.id === seed.id) && rebuilt.facts.some((fact) => fact.id === next.id));
     }
     finally {
         svc.flushSync();

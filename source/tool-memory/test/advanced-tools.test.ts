@@ -39,6 +39,19 @@ test('memory_events：只返回当前会话可读的时序/事件图，并尊重
     assert.equal(graph.episodes?.length, 1);
     assert.equal(graph.causalEdges?.length, 1);
     assert.ok(graph.causalEdges?.some((edge) => edge.from === 'e1' && edge.to === 'e2'));
+    const pageOne = await tool.execute({ scopes: ['global', 'project:secret'], episodeId: 'ep-1', limit: 1, offset: 0, description: '查事件' }, exec);
+    assert.deepEqual(pageOne.facts.map((fact) => fact.id), ['e1']);
+    assert.equal(pageOne.totalMatched, 2);
+    assert.equal(pageOne.hasMore, true);
+    assert.equal(pageOne.nextOffset, 1);
+    assert.match(renderEventsResult(pageOne), /下一页 offset=1/);
+    const pageTwo = await tool.execute({ scopes: ['global', 'project:secret'], episodeId: 'ep-1', limit: 1, offset: 1, description: '查事件' }, exec);
+    assert.deepEqual(pageTwo.facts.map((fact) => fact.id), ['e2']);
+    assert.equal(pageTwo.hasMore, false);
+    const graphPage = await tool.execute({ action: 'graph', scopes: ['global', 'project:secret'], limit: 1, offset: 1, description: '查事件图' }, exec);
+    assert.deepEqual(graphPage.facts.map((fact) => fact.id), ['e2']);
+    assert.equal(graphPage.totalMatched, 2);
+    assert.equal(graphPage.hasMore, false);
 });
 test('memory_restore：validity 撤销失效、forgotten 恢复软删，并要求写权限', async () => {
     const record = { id: 'abcdef12-3456-7890-abcd-ef1234567890', scope: 'global', kind: 'fact', content: '待恢复' };

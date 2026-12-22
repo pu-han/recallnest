@@ -372,6 +372,16 @@ function readRecords(file        , scope             , onWarn                   
 }
 const LEX_SNAPSHOT_MIN = 500;
 
+function eventGraphShape(record                          )         {
+    if (record === undefined)
+        return '';
+    return JSON.stringify([
+        record.id, record.scope, record.kind, record.content,
+        record.episodeId, record.eventAt, record.createdAt,
+        record.validFrom, record.validUntil, record.causes, record.importance,
+    ]);
+}
+
 export class ScopeStore {
              scope             ;
              records = new Map                      ();
@@ -383,6 +393,7 @@ export class ScopeStore {
     version = 0;
     structureVersion = 0;
     linkVersion = 0;
+    eventVersion = 0;
     vectorsDirty = false;
              file        ;
     stamp = '';
@@ -430,6 +441,8 @@ export class ScopeStore {
     }
     insert(record              )       {
         const previous = this.records.get(record.id);
+        if (eventGraphShape(previous) !== eventGraphShape(record))
+            this.eventVersion += 1;
         if (!this.records.has(record.id))
             this.fresh.add(record.id);
         if (previous === undefined
@@ -461,6 +474,7 @@ export class ScopeStore {
             this.version += 1;
             this.structureVersion += 1;
             this.linkVersion += 1;
+            this.eventVersion += 1;
             this.lexDirty = true;
         }
         if (had) {
@@ -589,6 +603,7 @@ export class ScopeStore {
             this.version += 1;
             this.structureVersion += 1;
             this.linkVersion += 1;
+            this.eventVersion += 1;
             this.lexDirty = true;
         }
     }

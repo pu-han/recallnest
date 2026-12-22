@@ -142,9 +142,20 @@ export function queryEventTimeline(graph: EventGraph, query: {
     causesOf?: string;
     limit?: number;
 } = {}): EventGraphFact[] {
+    const limit = Math.max(0, Math.min(500, Math.floor(Number.isFinite(query.limit) ? (query.limit as number) : 100)));
+    return filterEventTimeline(graph, query, Math.max(1, query.limit ?? 50)).slice(0, limit);
+}
+function filterEventTimeline(graph: EventGraph, query: {
+    episodeId?: string;
+    from?: number;
+    to?: number;
+    at?: number;
+    causesOf?: string;
+    limit?: number;
+}, causeLimit: number): EventGraphFact[] {
     let facts = graph.facts;
     if (query.causesOf !== undefined)
-        facts = causalDescendants(graph, query.causesOf, Math.max(1, query.limit ?? 50));
+        facts = causalDescendants(graph, query.causesOf, causeLimit);
     if (query.episodeId !== undefined)
         facts = facts.filter((fact) => fact.episodeId === query.episodeId);
     if (query.at !== undefined)
@@ -159,8 +170,33 @@ export function queryEventTimeline(graph: EventGraph, query: {
             return true;
         });
     }
+    return [...facts].sort((a, b) => (a.eventAt ?? a.validFrom ?? a.recordedAt) - (b.eventAt ?? b.validFrom ?? b.recordedAt) || a.id.localeCompare(b.id));
+}
+export interface EventTimelinePage {
+    facts: EventGraphFact[];
+    total: number;
+    offset: number;
+    limit: number;
+    hasMore: boolean;
+}
+export function queryEventTimelinePage(graph: EventGraph, query: {
+    episodeId?: string;
+    from?: number;
+    to?: number;
+    at?: number;
+    causesOf?: string;
+    offset?: number;
+    limit?: number;
+} = {}): EventTimelinePage {
+    const offset = Math.max(0, Math.floor(Number.isFinite(query.offset) ? (query.offset as number) : 0));
     const limit = Math.max(0, Math.min(500, Math.floor(Number.isFinite(query.limit) ? (query.limit as number) : 100)));
-    return [...facts]
-        .sort((a, b) => (a.eventAt ?? a.validFrom ?? a.recordedAt) - (b.eventAt ?? b.validFrom ?? b.recordedAt) || a.id.localeCompare(b.id))
-        .slice(0, limit);
+    const facts = filterEventTimeline(graph, query, Math.max(1, graph.facts.length));
+    const page = facts.slice(offset, offset + limit);
+    return {
+        facts: page,
+        total: facts.length,
+        offset,
+        limit,
+        hasMore: offset + page.length < facts.length,
+    };
 }

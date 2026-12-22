@@ -1626,6 +1626,10 @@ export class LocalMemoryService implements MemoryServiceApi {
         path: DualRetrievalPath;
         at: number;
     }>();
+    private eventGraphCache = new Map<string, {
+        signature: string;
+        graph: EventGraph;
+    }>();
     private lastSearchRanks = new Map<string, Partial<Record<FusionChannel, number>>>();
     private readonly associations: AssociationStore;
     private structuredGraphSeen = false;
@@ -7647,11 +7651,23 @@ export class LocalMemoryService implements MemoryServiceApi {
         const stores = scopes === undefined
             ? this.store.allScopes()
             : scopes.map((scope) => this.store.peek(this.canonicalScope(scope))).filter((store): store is NonNullable<typeof store> => store !== undefined);
+        const key = stores.map((store) => store.scope).sort().join('\u0000');
+        const signature = stores
+            .map((store) => `${store.scope}:${store.eventVersion}`)
+            .sort()
+            .join('\u0000');
+        const cached = this.eventGraphCache.get(key);
+        if (cached !== undefined && cached.signature === signature)
+            return cached.graph;
         const records: MemoryRecord[] = [];
         for (const store of stores)
             for (const record of store.records.values())
                 records.push(record);
-        return buildEventGraph(records);
+        const graph = buildEventGraph(records);
+        this.eventGraphCache.set(key, { signature, graph });
+        while (this.eventGraphCache.size > 32)
+            this.eventGraphCache.delete(this.eventGraphCache.keys().next().value as string);
+        return graph;
     }
     eventTimeline(query: {
         scopes?: MemoryScope[];

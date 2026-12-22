@@ -250,9 +250,12 @@ export function renderEventsResult(value              )         {
     const stamp = (value                    )         => typeof value === 'number' && Number.isFinite(value)
         ? new Date(value).toISOString().replace('T', ' ').slice(0, 16)
         : '?';
+    const page = value.offset !== undefined || value.limit !== undefined || value.totalMatched !== undefined
+        ? `（offset ${value.offset ?? 0}${value.limit !== undefined ? ` · limit ${value.limit}` : ''}${value.totalMatched !== undefined ? ` · 匹配 ${value.totalMatched}` : ''}）`
+        : '';
     const head = value.action === 'graph'
-        ? `事件图：显示 ${value.facts.length} 条（可见 ${value.visibleFacts} / 候选 ${value.totalFacts}），${value.episodes?.length ?? 0} 个情景，${value.causalEdges?.length ?? 0} 条因果边`
-        : `事件时间线：显示 ${value.facts.length} 条（可见 ${value.visibleFacts} / 候选 ${value.totalFacts}）`;
+        ? `事件图：显示 ${value.facts.length} 条（可见 ${value.visibleFacts} / 候选 ${value.totalFacts}）${page}，${value.episodes?.length ?? 0} 个情景，${value.causalEdges?.length ?? 0} 条因果边`
+        : `事件时间线：显示 ${value.facts.length} 条（可见 ${value.visibleFacts} / 候选 ${value.totalFacts}）${page}`;
     if (value.facts.length === 0)
         return `${head}。`;
     const lines = value.facts.map((fact) => {
@@ -261,7 +264,9 @@ export function renderEventsResult(value              )         {
         const causes = fact.causes.length > 0 ? ` · causes=${fact.causes.map((id) => shortId(id)).join(',')}` : '';
         return `- ${stamp(at)} ${shortId(fact.id)} [${fact.kind}] ${fact.content.replace(/\s+/g, ' ').slice(0, 180)}${episode}${causes}`;
     });
-    const tail = value.truncated === true ? '（结果已截断；可缩小范围或调大 limit）' : '';
+    const tail = value.hasMore === true && value.nextOffset !== undefined
+        ? `（还有更多；下一页 offset=${value.nextOffset}）`
+        : value.truncated === true ? '（结果已截断；可缩小范围或调大 limit）' : '';
     return [head, ...lines, ...(tail === '' ? [] : [tail])].join('\n');
 }
 export function renderRestoreResult(value               )         {

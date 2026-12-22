@@ -1,4 +1,4 @@
-import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimeline, resolveScopeRef,                                                                                                       } from '../provider/kernel.js';
+import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimelinePage, resolveScopeRef,                                                                                                       } from '../provider/kernel.js';
                                               
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -2772,6 +2772,7 @@ export function memoryInsightTool(opts                    )                     
                 
                       
                    
+                    
                          
  
                                
@@ -2781,30 +2782,17 @@ export function memoryInsightTool(opts                    )                     
                                             
                        
                          
+                          
+                    
+                   
+                      
+                        
                         
  
-function eventTime(fact                )         {
-    return fact.eventAt ?? fact.validFrom ?? fact.recordedAt;
-}
-function eventRecord(fact                )                   {
-    return {
-        id: fact.id,
-        content: fact.content,
-        kind: fact.kind,
-        ...(fact.scope !== undefined ? { scope: fact.scope } : {}),
-        ...(fact.episodeId !== undefined ? { episodeId: fact.episodeId } : {}),
-        ...(fact.eventAt !== undefined ? { eventAt: fact.eventAt } : {}),
-        createdAt: fact.recordedAt,
-        ...(fact.validFrom !== undefined ? { validFrom: fact.validFrom } : {}),
-        ...(fact.validUntil !== undefined ? { validUntil: fact.validUntil } : {}),
-        causes: [...fact.causes],
-        ...(fact.importance !== undefined ? { importance: fact.importance } : {}),
-    };
-}
 export function memoryEventsTool(opts                    )                                     {
     return {
         name: 'memory_events',
-        description: 'Query the temporal/event graph. action=timeline (default) returns facts ordered by event time, optionally filtered by episodeId / from / to / at / causesOf; action=graph returns a bounded visible subgraph (facts, episodes, causal edges). Only records readable in the current session are included, and memory_block is respected.',
+        description: 'Query the temporal/event graph. action=timeline (default) returns facts ordered by event time, optionally filtered by episodeId / from / to / at / causesOf; action=graph returns a bounded visible subgraph (facts, episodes, causal edges). Use limit/offset for pagination; the result includes totalMatched/hasMore/nextOffset. Only records readable in the current session are included, and memory_block is respected.',
         parameters: {
             action: { type: 'string', enum: ['timeline', 'graph'], description: 'timeline（默认）按时间查询事件；graph 返回事件 / 情景 / 因果子图' },
             scopes: { type: 'array', items: { type: 'string' }, description: '要查询的作用域；省略或 all 查询当前可见作用域' },
@@ -2814,6 +2802,7 @@ export function memoryEventsTool(opts                    )                      
             at: { type: 'number', description: '只保留该时刻有效的记忆（毫秒时间戳）' },
             causesOf: { type: 'string', description: '只返回该原因记录的后代（因果链）' },
             limit: { type: 'number', description: '1~500，默认 100' },
+            offset: { type: 'number', description: '从第几条结果开始（默认 0），用于分页' },
             description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
         },
         async execute(args            , exec          )                        {
@@ -2858,24 +2847,40 @@ export function memoryEventsTool(opts                    )                      
                     }
                     return true;
                 });
-                const visibleGraph = buildEventGraph(visible                                 );
                 const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 100;
                 const limit = Math.min(500, Math.max(1, rawLimit));
+                const rawOffset = typeof args.offset === 'number' && Number.isFinite(args.offset) ? Math.floor(args.offset) : 0;
+                const offset = Math.max(0, rawOffset);
                 if (action === 'graph') {
-                    const sorted = [...visibleGraph.facts].sort((a, b) => eventTime(a) - eventTime(b) || a.id.localeCompare(b.id));
-                    const limited = sorted.slice(0, limit);
-                    const limitedGraph = buildEventGraph(limited.map(eventRecord));
+                    const eventRecords = visible
+                        .filter((record) => typeof record.id === 'string' && record.id !== '')
+                        .map((record) => record                               );
+                    const timeOfRecord = (record                  )         => {
+                        const eventAt = typeof record.eventAt === 'number' && Number.isFinite(record.eventAt) ? record.eventAt : undefined;
+                        const validFrom = typeof record.validFrom === 'number' && Number.isFinite(record.validFrom) ? record.validFrom : undefined;
+                        const createdAt = typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) ? record.createdAt : undefined;
+                        return eventAt ?? validFrom ?? createdAt ?? 0;
+                    };
+                    const sorted = [...eventRecords].sort((a, b) => timeOfRecord(a) - timeOfRecord(b) || a.id .localeCompare(b.id ));
+                    const limited = sorted.slice(offset, offset + limit);
+                    const limitedGraph = buildEventGraph(limited);
+                    const hasMore = offset + limited.length < sorted.length;
                     return {
                         action,
                         facts: limitedGraph.facts,
                         episodes: limitedGraph.episodes,
                         causalEdges: limitedGraph.causalEdges,
                         totalFacts: raw.length,
-                        visibleFacts: visibleGraph.facts.length,
-                        ...(sorted.length > limit ? { truncated: true } : {}),
+                        visibleFacts: eventRecords.length,
+                        totalMatched: sorted.length,
+                        offset,
+                        limit,
+                        hasMore,
+                        ...(hasMore ? { nextOffset: offset + limit, truncated: true } : {}),
                     };
                 }
-                const query                                           = { limit: Math.min(500, limit + 1) };
+                const visibleGraph = buildEventGraph(visible                                 );
+                const query                                               = { limit, offset };
                 if (typeof args.episodeId === 'string' && args.episodeId.trim() !== '')
                     query.episodeId = args.episodeId.trim();
                 if (typeof args.from === 'number' && Number.isFinite(args.from))
@@ -2886,13 +2891,17 @@ export function memoryEventsTool(opts                    )                      
                     query.at = args.at;
                 if (typeof args.causesOf === 'string' && args.causesOf.trim() !== '')
                     query.causesOf = args.causesOf.trim();
-                const probe = queryEventTimeline(visibleGraph, query);
+                const page = queryEventTimelinePage(visibleGraph, query);
                 return {
                     action,
-                    facts: probe.slice(0, limit),
+                    facts: page.facts,
                     totalFacts: raw.length,
                     visibleFacts: visibleGraph.facts.length,
-                    ...(probe.length > limit ? { truncated: true } : {}),
+                    totalMatched: page.total,
+                    offset: page.offset,
+                    limit: page.limit,
+                    hasMore: page.hasMore,
+                    ...(page.hasMore ? { nextOffset: page.offset + page.limit, truncated: true } : {}),
                 };
             }
             catch (error) {
