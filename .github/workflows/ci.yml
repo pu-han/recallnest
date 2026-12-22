@@ -135,8 +135,12 @@ jobs:
       - name: 认知基准（eval:cognition）
         run: npm run eval:cognition -- --check
 
-      # LLM 真实模型端到端（无 DSH_EVAL_LLM_ENDPOINT/MODEL 时自动 SKIP）。
+      # LLM 真实模型端到端（可选门禁：未配置 LLM secrets 时自动 SKIP）。
       - name: LLM 真实模型端到端（eval:llm）
+        env:
+          DSH_EVAL_LLM_ENDPOINT: ${{ secrets.DSH_EVAL_LLM_ENDPOINT }}
+          DSH_EVAL_LLM_MODEL: ${{ secrets.DSH_EVAL_LLM_MODEL }}
+          DSH_EVAL_LLM_API_KEY: ${{ secrets.DSH_EVAL_LLM_API_KEY }}
         run: npm run eval:llm
 
       # 写入侧安全与加密评估：提示注入/PII/凭据检测 + secret 标签加密覆盖率。

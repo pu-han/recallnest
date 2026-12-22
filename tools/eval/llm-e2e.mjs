@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * LLM 真实模型端到端评测：runExtraction（抽取→惊奇门控→候选）+ runTune（统计→模型→白名单补丁→生效）。
- * 需要 OpenAI 兼容端点（DSH_EVAL_LLM_ENDPOINT / DSH_EVAL_LLM_MODEL）；未配置时 SKIP 并 exit 0。
+ * LLM 真实模型端到端评测：runExtraction（抽取→惊奇门控→候选）+ runTune（统计→模型→注册表白名单变更→生效）。
+ * 需要 OpenAI 兼容端点（DSH_EVAL_LLM_ENDPOINT / DSH_EVAL_LLM_MODEL）；未配置时 SKIP 并 exit 0，
+ * 配置 DSH_MEMORY_VERIFY_REQUIRE_LLM=1 或 --require 后未配置即 FAIL。
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,8 +19,19 @@ const flag = (name, fallback) => {
 const endpoint = flag('--endpoint', process.env.DSH_EVAL_LLM_ENDPOINT ?? '')
 const model = flag('--model', process.env.DSH_EVAL_LLM_MODEL ?? '')
 const apiKey = process.env.DSH_EVAL_LLM_API_KEY ?? ''
+const required = args.includes('--require')
+  || ['1', 'true', 'yes'].includes((process.env.DSH_MEMORY_VERIFY_REQUIRE_LLM ?? '').trim().toLowerCase())
+if (args.includes('--help') || args.includes('-h')) {
+  console.log('LLM 真实模型端到端评测：node --experimental-strip-types tools/eval/llm-e2e.mjs [--endpoint <url>] [--model <name>] [--require]')
+  process.exit(0)
+}
 if (endpoint === '' || model === '') {
-  console.log('SKIP：未配置 DSH_EVAL_LLM_ENDPOINT / DSH_EVAL_LLM_MODEL，真实模型端到端评测跳过。')
+  const message = '未配置 DSH_EVAL_LLM_ENDPOINT / DSH_EVAL_LLM_MODEL'
+  if (required) {
+    console.error(`FAIL：${message}，但当前要求真实 LLM 门禁。`)
+    process.exit(1)
+  }
+  console.log(`SKIP：${message}，真实模型端到端评测跳过。`)
   process.exit(0)
 }
 function openaiStream(options) {
@@ -55,9 +67,10 @@ const dir = mkdtempSync(join(tmpdir(), 'dsh-llm-e2e-'))
 const svc = new LocalMemoryService({
   storeDir: dir,
   scopes: { global: true },
-  retrieval: { vector: { enabled: false } },
+  retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
   cognitive: { arbiter: { enabled: false } },
 })
+svc.setLlmCapabilityProvider(() => ({ available: true, provider: 'e2e', model, source: 'current' }))
 const report = { endpoint: endpoint.replace(/\/\/[^/]+/, '//<host>'), model, extraction: null, tuning: null }
 let failed = false
 try {
@@ -95,9 +108,10 @@ try {
   if (extraction.status === 'failed' || extraction.status === 'skipped')
     failed = true
   const reportHealth = svc.healthReport()
-  const settings = svc.injectSettings()
+  const values = svc.tunableValues()
+  const availability = { llm: true, vector: false }
   const tuneInput = {
-    current: { recall: settings.recall, digest: settings.digest, extract: settings.extract, graph: settings.graph },
+    current: values,
     health: { score: reportHealth.score, conflicted: reportHealth.conflicted, total: reportHealth.total },
     pendingCandidates: candidates.length,
     audit: { stats: { entries: 0 }, channelOutcomes: {}, skipReasons: {} },
@@ -105,20 +119,28 @@ try {
   }
   const tuneOutcome = await runTune({
     cfg: { maxChanges: 5 },
-    settings,
+    values,
     input: tuneInput,
+    availability,
     defaultSelection: () => ({ provider: 'e2e', model }),
     stream: (options) => openaiStream(options),
   })
   let applied = false
   if (tuneOutcome.status === 'proposed' && tuneOutcome.result !== undefined) {
-    svc.updateInjectSettings(tuneOutcome.result.patch)
-    applied = true
+    for (const change of tuneOutcome.result.changes) {
+      const result = svc.setTunableValue(change.path, change.to)
+      if (result.ok !== true) {
+        failed = true
+        break
+      }
+      applied = true
+    }
   }
   report.tuning = {
     status: tuneOutcome.status,
     reasonCode: tuneOutcome.reasonCode,
     changes: tuneOutcome.result?.changes ?? [],
+    rejected: tuneOutcome.result?.rejected ?? 0,
     applied,
   }
   if (tuneOutcome.status === 'failed' || tuneOutcome.status === 'skipped')
