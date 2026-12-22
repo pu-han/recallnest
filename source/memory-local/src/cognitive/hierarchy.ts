@@ -11,6 +11,7 @@ export interface HierarchyRecord {
     validFrom?: number;
     memoryType?: unknown;
     importance?: number;
+    hierarchyKey?: unknown;
 }
 
 export interface HierarchyPlan {
@@ -22,6 +23,8 @@ export interface HierarchyPlan {
     sourceIds: string[];
     /** 主题摘要引用日摘要的下标（相对传入的 daily 数组），调用方据此映射到已落盘记录 id。 */
     sourceIndexes?: number[];
+    /** 稳定的逻辑分组键，用于跨轮更新同一份摘要而不是生成重复副本。 */
+    hierarchyKey?: string;
 }
 
 export interface DailyOptions {
@@ -36,6 +39,39 @@ export interface DailyOptions {
 export const HIERARCHY_SUMMARY_TAGS: ReadonlySet<string> = new Set(['daily', 'topic', 'global']);
 export function isHierarchySummary(record: { tags?: readonly string[] }): boolean {
     return (record.tags ?? []).some((tag) => HIERARCHY_SUMMARY_TAGS.has(String(tag).toLowerCase()));
+}
+export function dailyHierarchyKey(scope: string, day: string): string {
+    return `daily:${scope}:${day}`;
+}
+export function topicHierarchyKey(scope: string, label: string): string {
+    return `topic:${scope}:${label.trim().toLowerCase()}`;
+}
+export function globalHierarchyKey(scope: string): string {
+    return `global:${scope}`;
+}
+/** 新摘要带显式 hierarchyKey；旧数据按内容回退推导，迁移时自动补键。 */
+export function deriveHierarchyKey(record: {
+    scope?: string;
+    tags?: readonly string[];
+    content?: string;
+    hierarchyKey?: unknown;
+}): string | undefined {
+    if (typeof record.hierarchyKey === 'string' && record.hierarchyKey !== '')
+        return record.hierarchyKey;
+    if (record.scope === undefined)
+        return undefined;
+    const tags = new Set((record.tags ?? []).map((tag) => String(tag).toLowerCase()));
+    if (tags.has('daily')) {
+        const day = (record.content ?? '').slice(0, 10);
+        return /^\d{4}-\d{2}-\d{2}$/.test(day) ? dailyHierarchyKey(record.scope, day) : undefined;
+    }
+    if (tags.has('global'))
+        return globalHierarchyKey(record.scope);
+    if (tags.has('topic')) {
+        const match = /^主题 · (.+?)：覆盖 \d+ 天/u.exec(record.content ?? '');
+        return match === null ? undefined : topicHierarchyKey(record.scope, match[1]!);
+    }
+    return undefined;
 }
 
 /** 收集成员里出现的敏感标签（小写归一），供摘要产物继承，避免加密标签在摘要层丢失。 */
@@ -126,6 +162,7 @@ export function planDailySummaries(records: Iterable<HierarchyRecord>, options: 
             tags: ['daily', ...inheritedTags(group.records, options.sensitiveTags)],
             importance: Math.min(1, Math.max(0.5, ...group.records.map((record) => record.importance ?? 0.5))),
             sourceIds: group.records.map((record) => record.id!),
+            hierarchyKey: dailyHierarchyKey(group.scope, group.day),
         });
     }
     plans.sort((a, b) => a.scope.localeCompare(b.scope) || a.content.localeCompare(b.content));
@@ -158,6 +195,7 @@ export function planGlobalSummaries(topics: readonly HierarchyPlan[], options: {
             importance: Math.min(1, Math.max(0.7, ...group.entries.map((entry) => entry.importance))),
             sourceIds: [],
             sourceIndexes: [...new Set(group.indexes)].sort((a, b) => a - b),
+            hierarchyKey: globalHierarchyKey(group.scope),
         });
     }
     plans.sort((a, b) => a.scope.localeCompare(b.scope) || a.content.localeCompare(b.content));
@@ -197,6 +235,7 @@ export function planTopicSummaries(daily: readonly HierarchyPlan[], options: { m
             importance: Math.min(1, Math.max(0.6, ...group.entries.map((entry) => entry.importance))),
             sourceIds: [],
             sourceIndexes: [...new Set(group.indexes)].sort((a, b) => a - b),
+            hierarchyKey: topicHierarchyKey(group.scope, group.label),
         });
     }
     plans.sort((a, b) => a.scope.localeCompare(b.scope) || a.content.localeCompare(b.content));

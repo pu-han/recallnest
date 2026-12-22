@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { planDailySummaries, planGlobalSummaries, planTopicSummaries } from '../src/cognitive/hierarchy.ts';
+import { deriveHierarchyKey, planDailySummaries, planGlobalSummaries, planTopicSummaries } from '../src/cognitive/hierarchy.ts';
 import { LocalMemoryService } from '../src/index.ts';
 const DAY = 86400000;
 test('hierarchy：同 scope 同日 episodic ≥3 条才出日摘要', () => {
@@ -122,6 +122,132 @@ test('hierarchy：重放生成日→主题→全局三层并可追溯 part_of', 
         assert.equal(globals.length, 1);
         const links = svc.links.edges().filter(([from]) => from === globals[0]!.id);
         assert.ok(links.length >= 2, '全局摘要应通过 part_of 指向主题摘要');
+        svc.flushSync();
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+test('hierarchy：跨轮巩固用历史日/主题摘要闭合主题与全局层级', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hierarchy-closure-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: {
+            arbiter: { enabled: false },
+            hierarchy: { enabled: true, minEpisodesPerDay: 2, minDaysPerTopic: 2, minTopicsPerGlobal: 2 },
+        },
+    } as never);
+    const base = Date.now() - 5 * DAY;
+    const saveDay = async (offset: number, contents: readonly string[]): Promise<void> => {
+        for (const content of contents)
+            await svc.save({ scope: 'global', kind: 'note', content, validFrom: base + offset * DAY } as never);
+    };
+    const active = async (tag: string) => (await svc.list({ scopes: ['global'], limit: 200 }))
+        .filter((record) => (record.tags ?? []).includes(tag));
+    try {
+        await saveDay(0, ['llama-server 管理嵌入进程', 'llama-server 日志写入本地目录']);
+        const round1 = await svc.consolidateHierarchy();
+        assert.deepEqual({ daily: round1.daily, topic: round1.topic, global: round1.global }, { daily: 1, topic: 0, global: 0 });
+        await saveDay(1, ['llama-server 重启后加载模型', 'llama-server 日志落入本地目录']);
+        const round2 = await svc.consolidateHierarchy();
+        assert.deepEqual({ daily: round2.daily, topic: round2.topic, global: round2.global }, { daily: 1, topic: 1, global: 0 });
+        const firstTopic = (await active('topic'))[0];
+        assert.ok(firstTopic, '两天的 llama-server 应形成一个历史主题');
+        await saveDay(2, ['npm 安装依赖前先锁定版本', 'npm 包管理走缓存']);
+        const round3 = await svc.consolidateHierarchy();
+        assert.deepEqual({ daily: round3.daily, topic: round3.topic, global: round3.global }, { daily: 1, topic: 0, global: 0 });
+        await saveDay(3, ['npm 发布前跑完整测试', 'npm 依赖缓存清理']);
+        const round4 = await svc.consolidateHierarchy();
+        assert.deepEqual({ daily: round4.daily, topic: round4.topic, global: round4.global }, { daily: 1, topic: 1, global: 1 });
+        const daily = await active('daily');
+        const topics = await active('topic');
+        const globals = await active('global');
+        assert.equal(daily.length, 4);
+        assert.equal(topics.length, 2);
+        assert.equal(globals.length, 1);
+        const linked = new Set(svc.links.edges().filter(([from]) => from === globals[0]!.id).map(([, to]) => to));
+        assert.equal(linked.size, 2, '全局摘要应回链两个主题');
+        assert.ok(firstTopic !== undefined && linked.has(firstTopic.id!), '全局摘要必须包含历史主题');
+        const npmTopic = topics.find((record) => record.content?.includes('npm'));
+        assert.ok(npmTopic, 'npm 主题应生成');
+        const npmSources = new Set(svc.links.edges().filter(([from]) => from === npmTopic!.id).map(([, to]) => to));
+        const dailyIds = new Set(daily.map((record) => record.id!));
+        assert.equal(npmSources.size, 2, '主题摘要应回链两个日摘要');
+        assert.ok([...npmSources].every((id) => dailyIds.has(id)), '主题摘要来源应是历史+新日摘要');
+        const round5 = await svc.consolidateHierarchy();
+        assert.deepEqual({ daily: round5.daily, topic: round5.topic, global: round5.global }, { daily: 0, topic: 0, global: 0 });
+        const dump = svc.exportAll();
+        assert.ok(dump.records.some((record) => typeof record.hierarchyKey === 'string' && record.hierarchyKey.startsWith('topic:global:')), '导出应保留 hierarchyKey');
+        svc.flushSync();
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+test('hierarchy：同逻辑组摘要更新用 supersedes，活动层不产生重复副本', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hierarchy-update-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: {
+            arbiter: { enabled: false },
+            hierarchy: { enabled: true, minEpisodesPerDay: 2, minDaysPerTopic: 2, minTopicsPerGlobal: 2 },
+        },
+    } as never);
+    const base = Date.now() - 2 * DAY;
+    const saveDay = async (offset: number, contents: readonly string[]): Promise<void> => {
+        for (const content of contents)
+            await svc.save({ scope: 'global', kind: 'note', content, validFrom: base + offset * DAY } as never);
+    };
+    const active = async (tag: string) => (await svc.list({ scopes: ['global'], limit: 200 }))
+        .filter((record) => (record.tags ?? []).includes(tag));
+    try {
+        await saveDay(0, ['llama-server 处理本地请求', 'llama-server 写入运行日志']);
+        await saveDay(1, ['llama-server 重启后加载模型', 'llama-server 校验端口']);
+        const first = await svc.consolidateHierarchy();
+        assert.deepEqual({ daily: first.daily, topic: first.topic }, { daily: 2, topic: 1 });
+        const oldTopic = (await active('topic'))[0];
+        assert.ok(oldTopic);
+        await saveDay(0, ['llama-server 新增一条日志']);
+        const updated = await svc.consolidateHierarchy();
+        assert.equal(updated.daily, 1, '同一天的新增记录应更新日摘要');
+        assert.equal(updated.topic, 1, '日摘要变化应更新主题摘要');
+        const dailyNow = await active('daily');
+        const topicsNow = await active('topic');
+        assert.equal(dailyNow.length, 2, '活动日摘要仍只有两天，不能产生重复日摘要');
+        assert.equal(topicsNow.length, 1, '活动主题摘要仍只有一个');
+        assert.ok(dailyNow.some((record) => typeof record.supersedes === 'string'), '更新后的日摘要应 supersedes 旧版');
+        assert.equal(topicsNow[0]!.supersedes, oldTopic.id, '更新后的主题摘要应 supersedes 旧版');
+        const abstractKeys = [...dailyNow, ...topicsNow].map((record) => record.hierarchyKey).filter((key): key is string => typeof key === 'string');
+        assert.equal(new Set(abstractKeys).size, abstractKeys.length, '同一活动层不能有两个相同 hierarchyKey');
+        const again = await svc.consolidateHierarchy();
+        assert.deepEqual({ daily: again.daily, topic: again.topic, global: again.global }, { daily: 0, topic: 0, global: 0 });
+        svc.flushSync();
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+test('hierarchy：旧摘要按内容回退推导 hierarchyKey，并在巩固中自动补键', async () => {
+    assert.equal(deriveHierarchyKey({ scope: 'global', tags: ['daily'], content: '2026-12-13 · 旧日摘要' }), 'daily:global:2026-12-13');
+    assert.equal(deriveHierarchyKey({ scope: 'global', tags: ['topic'], content: '主题 · npm：覆盖 2 天 —— 旧主题' }), 'topic:global:npm');
+    assert.equal(deriveHierarchyKey({ scope: 'global', tags: ['global'], content: '全局 · 覆盖 2 个主题 —— 旧全局' }), 'global:global');
+    assert.equal(deriveHierarchyKey({ scope: 'global', tags: ['daily'], content: '不是日期开头' }), undefined);
+    const dir = mkdtempSync(join(tmpdir(), 'hierarchy-backfill-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: { arbiter: { enabled: false }, hierarchy: { enabled: true } },
+    } as never);
+    try {
+        await svc.save({ scope: 'global', kind: 'fact', content: '主题 · npm：覆盖 2 天 —— 旧主题', tags: ['topic', 'consolidated'] });
+        await svc.consolidateHierarchy();
+        const topic = (await svc.list({ scopes: ['global'], limit: 50 })).find((record) => (record.tags ?? []).includes('topic'));
+        assert.equal(topic?.hierarchyKey, 'topic:global:npm');
         svc.flushSync();
     }
     finally {

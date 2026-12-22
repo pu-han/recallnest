@@ -36,7 +36,7 @@ import { buildEventGraph, queryEventTimeline, type EventGraph, type EventGraphFa
 import { EntityIndex } from './retrieval/entity-index.ts';
 import { acquireInstanceLock, releaseInstanceLock } from './instance-lock.ts';
 import { inferMemoryType, parseMemoryType, typeIntentBoost, type MemoryType } from './cognitive/memory-type.ts';
-import { isHierarchySummary, planDailySummaries, planGlobalSummaries, planTopicSummaries, type HierarchyRecord } from './cognitive/hierarchy.ts';
+import { deriveHierarchyKey, isHierarchySummary, planDailySummaries, planGlobalSummaries, planTopicSummaries, type HierarchyPlan, type HierarchyRecord } from './cognitive/hierarchy.ts';
 import { initialStrength, updateAfterUse } from './retrieval/retention.ts';
 import { temporalBoost } from './cognitive/temporal.ts';
 import { alignedDetailConflict, type AlignedDetailConflict } from './cognitive/claims.ts';
@@ -1298,86 +1298,165 @@ export class LocalMemoryService implements MemoryServiceApi {
         const now = Date.now();
         const retired = new Set(this.supersededIds());
         const records: HierarchyRecord[] = [];
-        const existing = new Set<string>();
+        const latestSummaryByKey = new Map<string, MemoryRecord>();
+        let backfilled = false;
+        const isNewerSummary = (candidate: MemoryRecord, current: MemoryRecord): boolean => {
+            const candidateAt = candidate.updatedAt ?? candidate.createdAt ?? 0;
+            const currentAt = current.updatedAt ?? current.createdAt ?? 0;
+            return candidateAt > currentAt || (candidateAt === currentAt && (candidate.createdAt ?? 0) > (current.createdAt ?? 0));
+        };
         for (const store of this.store.allScopes()) {
             if (wanted !== undefined && store.scope !== wanted)
                 continue;
-            for (const rec of store.records.values()) {
-                if (retired.has(rec.id) || !isRecordVisible(rec, { now }))
+            for (const rec of [...store.records.values()]) {
+                if (rec.id === undefined || retired.has(rec.id) || !isRecordVisible(rec, { now }))
                     continue;
-                const tags = (rec.tags ?? []).map((tag) => String(tag).toLowerCase());
-                if (tags.includes('daily') || tags.includes('topic') || tags.includes('global'))
-                    existing.add(rec.content);
-                records.push(rec as HierarchyRecord);
+                const tags = (rec.tags ?? []).map((tag) => String(tag));
+                const lowerTags = tags.map((tag) => tag.toLowerCase());
+                const isSummary = lowerTags.includes('daily') || lowerTags.includes('topic') || lowerTags.includes('global');
+                if (!isSummary) {
+                    records.push(rec as HierarchyRecord);
+                    continue;
+                }
+                const key = deriveHierarchyKey({ scope: rec.scope, content: rec.content, tags, hierarchyKey: rec.hierarchyKey });
+                if (key === undefined)
+                    continue;
+                let current = rec;
+                if (rec.hierarchyKey !== key) {
+                    current = { ...rec, hierarchyKey: key };
+                    store.insert(current);
+                    backfilled = true;
+                }
+                const previous = latestSummaryByKey.get(key);
+                if (previous === undefined || isNewerSummary(current, previous))
+                    latestSummaryByKey.set(key, current);
             }
         }
+        if (backfilled)
+            this.store.scheduleFlush();
         const config = this.cfg.cognitive.hierarchy;
         const sensitiveTags = this.cfg.security.encryptTags;
+        const created: string[] = [];
+        let createdDaily = 0;
+        let createdTopic = 0;
+        let createdGlobal = 0;
+        const summaryPlan = (record: MemoryRecord, key: string): HierarchyPlan => ({
+            scope: record.scope ?? 'global',
+            kind: record.kind === 'fact' ? 'fact' : 'note',
+            content: record.content ?? '',
+            tags: record.tags ?? [],
+            importance: typeof record.importance === 'number' ? record.importance : 0.5,
+            sourceIds: Array.isArray(record.consolidatedFrom) ? record.consolidatedFrom.map(String) : [],
+            hierarchyKey: key,
+        });
+        const createOrReuse = async (plan: HierarchyPlan, existing: MemoryRecord | undefined, sources: string[]): Promise<{
+            id: string;
+            created: boolean;
+        }> => {
+            if (existing !== undefined && existing.content === plan.content && existing.id !== undefined) {
+                const existingTags = (existing.tags ?? []).map(String);
+                const mergedTags = [...new Set([...existingTags, ...plan.tags.map(String)])];
+                const existingSources = Array.isArray(existing.consolidatedFrom) ? existing.consolidatedFrom.map(String) : [];
+                const mergedSources = [...new Set([...existingSources, ...sources])];
+                if (mergedTags.length !== existingTags.length || mergedSources.length !== existingSources.length) {
+                    this.store.scope(existing.scope).insert({
+                        ...existing,
+                        tags: mergedTags,
+                        ...(mergedSources.length > 0 ? { consolidatedFrom: mergedSources } : {}),
+                    });
+                    this.store.scheduleFlush();
+                }
+                for (const sourceId of sources)
+                    this.links.add({ from: existing.id, to: sourceId, relation: 'part_of' });
+                return { id: existing.id, created: false };
+            }
+            const record = await this.save({
+                scope: plan.scope,
+                kind: plan.kind,
+                content: plan.content,
+                tags: plan.tags,
+                importance: plan.importance,
+                source: { origin: 'consolidation' },
+                ...(plan.hierarchyKey !== undefined ? { hierarchyKey: plan.hierarchyKey } : {}),
+                ...(existing !== undefined && existing.id !== undefined ? { supersedes: existing.id } : {}),
+                ...(sources.length > 0 ? { consolidatedFrom: sources } : {}),
+            } as never);
+            created.push(record.id);
+            for (const sourceId of sources)
+                this.links.add({ from: record.id, to: sourceId, relation: 'part_of' });
+            return { id: record.id, created: true };
+        };
         const dailyPlans = planDailySummaries(records, {
             minEpisodes: config.minEpisodesPerDay,
             maxChars: config.maxChars,
             maxDays: config.maxDays,
             now,
             sensitiveTags,
-        }).filter((plan) => !existing.has(plan.content));
-        const created: string[] = [];
-        const dailyIdByContent = new Map<string, string>();
+        });
+        const allDailyPlans: HierarchyPlan[] = [];
+        const allDailyIds: string[] = [];
+        const dailyKeys = new Set<string>();
         for (const plan of dailyPlans) {
-            const record = await this.save({
-                scope: plan.scope,
-                kind: plan.kind,
-                content: plan.content,
-                tags: plan.tags,
-                importance: plan.importance,
-                source: { origin: 'consolidation' },
-                consolidatedFrom: plan.sourceIds,
-            } as never);
-            created.push(record.id);
-            dailyIdByContent.set(plan.content, record.id);
-            for (const sourceId of plan.sourceIds)
-                this.links.add({ from: record.id, to: sourceId, relation: 'part_of' });
+            if (plan.hierarchyKey === undefined)
+                continue;
+            const result = await createOrReuse(plan, latestSummaryByKey.get(plan.hierarchyKey), plan.sourceIds);
+            allDailyPlans.push(plan);
+            allDailyIds.push(result.id);
+            dailyKeys.add(plan.hierarchyKey);
+            if (result.created)
+                createdDaily += 1;
         }
-        const topicPlans = planTopicSummaries(dailyPlans, { minDays: config.minDaysPerTopic, maxChars: config.maxChars, sensitiveTags })
-            .filter((plan) => !existing.has(plan.content));
-        const topicIds: string[] = [];
+        const existingDailyKeys = [...latestSummaryByKey.keys()].filter((key) => key.startsWith('daily:') && !dailyKeys.has(key)).sort();
+        for (const key of existingDailyKeys) {
+            const existing = latestSummaryByKey.get(key);
+            if (existing === undefined || existing.id === undefined)
+                continue;
+            allDailyPlans.push(summaryPlan(existing, key));
+            allDailyIds.push(existing.id);
+            dailyKeys.add(key);
+        }
+        const topicPlans = allDailyPlans.length > 0
+            ? planTopicSummaries(allDailyPlans, { minDays: config.minDaysPerTopic, maxChars: config.maxChars, sensitiveTags })
+            : [];
+        const allTopicPlans: HierarchyPlan[] = [];
+        const allTopicIds: string[] = [];
+        const topicKeys = new Set<string>();
         for (const plan of topicPlans) {
+            if (plan.hierarchyKey === undefined)
+                continue;
             const sources = (plan.sourceIndexes ?? [])
-                .map((index) => created[index] ?? dailyIdByContent.get(dailyPlans[index]?.content ?? '') ?? '')
+                .map((index) => allDailyIds[index] ?? '')
                 .filter((id): id is string => id !== '');
-            const record = await this.save({
-                scope: plan.scope,
-                kind: plan.kind,
-                content: plan.content,
-                tags: plan.tags,
-                importance: plan.importance,
-                source: { origin: 'consolidation' },
-                ...(sources.length > 0 ? { consolidatedFrom: sources } : {}),
-            } as never);
-            created.push(record.id);
-            topicIds.push(record.id);
-            for (const sourceId of sources)
-                this.links.add({ from: record.id, to: sourceId, relation: 'part_of' });
+            const result = await createOrReuse(plan, latestSummaryByKey.get(plan.hierarchyKey), sources);
+            allTopicPlans.push(plan);
+            allTopicIds.push(result.id);
+            topicKeys.add(plan.hierarchyKey);
+            if (result.created)
+                createdTopic += 1;
         }
-        const globalPlans = planGlobalSummaries(topicPlans, { minTopics: config.minTopicsPerGlobal, maxChars: config.maxChars, sensitiveTags })
-            .filter((plan) => !existing.has(plan.content));
+        const existingTopicKeys = [...latestSummaryByKey.keys()].filter((key) => key.startsWith('topic:') && !topicKeys.has(key)).sort();
+        for (const key of existingTopicKeys) {
+            const existing = latestSummaryByKey.get(key);
+            if (existing === undefined || existing.id === undefined)
+                continue;
+            allTopicPlans.push(summaryPlan(existing, key));
+            allTopicIds.push(existing.id);
+            topicKeys.add(key);
+        }
+        const globalPlans = allTopicPlans.length > 0
+            ? planGlobalSummaries(allTopicPlans, { minTopics: config.minTopicsPerGlobal, maxChars: config.maxChars, sensitiveTags })
+            : [];
         for (const plan of globalPlans) {
+            if (plan.hierarchyKey === undefined)
+                continue;
             const sources = (plan.sourceIndexes ?? [])
-                .map((index) => topicIds[index] ?? '')
+                .map((index) => allTopicIds[index] ?? '')
                 .filter((id): id is string => id !== '');
-            const record = await this.save({
-                scope: plan.scope,
-                kind: plan.kind,
-                content: plan.content,
-                tags: plan.tags,
-                importance: plan.importance,
-                source: { origin: 'consolidation' },
-                ...(sources.length > 0 ? { consolidatedFrom: sources } : {}),
-            } as never);
-            created.push(record.id);
-            for (const sourceId of sources)
-                this.links.add({ from: record.id, to: sourceId, relation: 'part_of' });
+            const result = await createOrReuse(plan, latestSummaryByKey.get(plan.hierarchyKey), sources);
+            if (result.created)
+                createdGlobal += 1;
         }
-        return { created, daily: dailyPlans.length, topic: topicPlans.length, global: globalPlans.length };
+        return { created, daily: createdDaily, topic: createdTopic, global: createdGlobal };
     }
 
     async abstractMemories(scope?: string): Promise<{ plans: AbstractionPlan[]; created: string[] }> {
@@ -8006,6 +8085,7 @@ export class LocalMemoryService implements MemoryServiceApi {
             triggers?: string[];
             expiredAt?: number;
             initial?: boolean;
+            hierarchyKey?: string;
         }>;
     } {
         this.discoverScopes();
@@ -8047,6 +8127,15 @@ export class LocalMemoryService implements MemoryServiceApi {
                     }).reflection !== undefined ? { reflection: (rec as MemoryRecord & {
                             reflection?: unknown;
                         }).reflection } : {}),
+                    ...(typeof (rec as MemoryRecord & {
+                        hierarchyKey?: unknown;
+                    }).hierarchyKey === 'string' && ((rec as MemoryRecord & {
+                        hierarchyKey?: unknown;
+                    }).hierarchyKey as string).trim() !== ''
+                        ? { hierarchyKey: ((rec as MemoryRecord & {
+                                hierarchyKey?: unknown;
+                            }).hierarchyKey as string).trim() }
+                        : {}),
                 });
             }
         }
@@ -8087,6 +8176,7 @@ export class LocalMemoryService implements MemoryServiceApi {
                     triggers?: unknown;
                     expiredAt?: unknown;
                     initial?: unknown;
+                    hierarchyKey?: unknown;
                 };
                 const content = typeof rec.content === 'string' ? rec.content : '';
                 if (content.trim().length === 0)
@@ -8110,6 +8200,7 @@ export class LocalMemoryService implements MemoryServiceApi {
                     ...(Array.isArray(rec.triggers) ? { triggers: rec.triggers.map(String) } : {}),
                     ...(typeof rec.expiredAt === 'number' && Number.isFinite(rec.expiredAt) ? { expiresAt: rec.expiredAt } : {}),
                     ...(rec.initial === true ? { initial: true } : {}),
+                    ...(typeof rec.hierarchyKey === 'string' && rec.hierarchyKey.trim() !== '' ? { hierarchyKey: rec.hierarchyKey.trim() } : {}),
                 } as MemorySaveInput);
                 imported += 1;
             }

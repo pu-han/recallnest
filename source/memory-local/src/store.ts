@@ -1340,6 +1340,13 @@ export class MemoryStore {
                     (rec as MemoryRecord & {
                         triggers?: string[];
                     }).triggers = triggers.map(String);
+                const hierarchyKey = (input as MemorySaveInput & {
+                    hierarchyKey?: unknown;
+                }).hierarchyKey;
+                if (typeof hierarchyKey === 'string' && hierarchyKey.trim() !== '')
+                    (rec as MemoryRecord & {
+                        hierarchyKey?: string;
+                    }).hierarchyKey = hierarchyKey.trim().slice(0, 500);
                 s.insert(rec);
                 return { record: rec, deduped: true };
             }
@@ -1489,6 +1496,15 @@ export class MemoryStore {
             ...(typeof cognitive.validUntil === 'number' && Number.isFinite(cognitive.validUntil) ? { validUntil: cognitive.validUntil } : {}),
             ...(Array.isArray(cognitive.consolidatedFrom) && cognitive.consolidatedFrom.length > 0
                 ? { consolidatedFrom: cognitive.consolidatedFrom.map(String) }
+                : {}),
+            ...(typeof (input as MemorySaveInput & {
+                hierarchyKey?: unknown;
+            }).hierarchyKey === 'string' && ((input as MemorySaveInput & {
+                hierarchyKey?: unknown;
+            }).hierarchyKey as string).trim() !== ''
+                ? { hierarchyKey: ((input as MemorySaveInput & {
+                        hierarchyKey?: unknown;
+                    }).hierarchyKey as string).trim().slice(0, 500) }
                 : {}),
             ...(parseMemoryType(cognitive.memoryType) !== undefined ? { memoryType: parseMemoryType(cognitive.memoryType)! } : {}),
             ...(typeof cognitive.quarantinedAt === 'number' && Number.isFinite(cognitive.quarantinedAt)

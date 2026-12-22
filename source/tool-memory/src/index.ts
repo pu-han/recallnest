@@ -177,6 +177,7 @@ export interface MemoryToolService {
         causes?: string[];
         validFrom?: number;
         validUntil?: number;
+        hierarchyKey?: string;
     }>>;
     associativeRecall?(input?: {
         seed?: string;
@@ -3036,6 +3037,7 @@ export function memoryExportTool(opts: MemoryToolsOptions): ToolSpec<ExportArgs,
                     ...(Array.isArray(record.triggers) ? { triggers: record.triggers.map(String) } : {}),
                     ...(typeof record.expiredAt === 'number' ? { expiredAt: record.expiredAt } : {}),
                     ...(record.initial === true ? { initial: true } : {}),
+                    ...(typeof record.hierarchyKey === 'string' && record.hierarchyKey !== '' ? { hierarchyKey: record.hierarchyKey } : {}),
                 })).sort((a, b) => a.scope.localeCompare(b.scope) || a.createdAt - b.createdAt);
                 const payload = { version: 2, exportedAt, records };
                 const target = resolveToolPath(agent, rawPath);
