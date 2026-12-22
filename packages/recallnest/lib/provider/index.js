@@ -1628,6 +1628,7 @@ export class LocalMemoryService                             {
       ();
             eventGraphCache = new Map          
                           
+                                    
                           
       ();
             lastSearchRanks = new Map                                                ();
@@ -7656,18 +7657,90 @@ export class LocalMemoryService                             {
             .map((store) => `${store.scope}:${store.eventVersion}`)
             .sort()
             .join('\u0000');
+        const persistable = stores.every((store) => !store.dirty && store.stamp !== '' && store.stamp !== 'missing');
+        const diskSignature = persistable ? this.eventGraphDiskSignature(stores) : '';
         const cached = this.eventGraphCache.get(key);
-        if (cached !== undefined && cached.signature === signature)
+        if (cached !== undefined && cached.signature === signature) {
+            if (persistable && cached.persistedSignature !== diskSignature) {
+                if (this.writeEventGraphSnapshot(diskSignature, cached.graph))
+                    cached.persistedSignature = diskSignature;
+            }
             return cached.graph;
+        }
+        if (persistable) {
+            const snapshot = this.readEventGraphSnapshot(diskSignature);
+            if (snapshot !== null) {
+                this.eventGraphCache.set(key, { signature, graph: snapshot, persistedSignature: diskSignature });
+                while (this.eventGraphCache.size > 32)
+                    this.eventGraphCache.delete(this.eventGraphCache.keys().next().value          );
+                return snapshot;
+            }
+        }
         const records                 = [];
         for (const store of stores)
             for (const record of store.records.values())
                 records.push(record);
         const graph = buildEventGraph(records);
-        this.eventGraphCache.set(key, { signature, graph });
+        const entry   
+                              
+                                        
+                              
+          = { signature, graph };
+        if (persistable && this.writeEventGraphSnapshot(diskSignature, graph))
+            entry.persistedSignature = diskSignature;
+        this.eventGraphCache.set(key, entry);
         while (this.eventGraphCache.size > 32)
             this.eventGraphCache.delete(this.eventGraphCache.keys().next().value          );
         return graph;
+    }
+            eventGraphCachePath()         {
+        return join(this.cfg.storeDir, 'event-graph-cache.json');
+    }
+            eventGraphDiskSignature(stores              )         {
+        return stores
+            .map((store) => `${store.scope}:${store.stamp}`)
+            .sort()
+            .join('\u0000');
+    }
+            readEventGraphSnapshot(signature        )                    {
+        const file = this.eventGraphCachePath();
+        if (!existsSync(file))
+            return null;
+        try {
+            const raw = JSON.parse(readFileSync(file, 'utf8'))     
+                                  
+                                    
+                                
+             ;
+            if (raw.version !== 1 || typeof raw.signature !== 'string' || raw.signature !== signature)
+                return null;
+            const graph = raw.graph                                   ;
+            if (graph === undefined || !Array.isArray(graph.facts) || !Array.isArray(graph.episodes) || !Array.isArray(graph.causalEdges))
+                return null;
+            return graph              ;
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:event-graph-cache-read', error);
+            return null;
+        }
+    }
+            writeEventGraphSnapshot(signature        , graph            )          {
+        const file = this.eventGraphCachePath();
+        const tmp = `${file}.tmp`;
+        try {
+            mkdirSync(dirname(file), { recursive: true });
+            writeFileSync(tmp, JSON.stringify({ version: 1, signature, graph }), 'utf8');
+            renameSync(tmp, file);
+            return true;
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:event-graph-cache-write', error);
+            try {
+                rmSync(tmp, { force: true });
+            }
+            catch (cleanupError) { noteError('source/memory-local/src/index.ts:event-graph-cache-cleanup', cleanupError); }
+            return false;
+        }
     }
     eventTimeline(query   
                                

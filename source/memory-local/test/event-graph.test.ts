@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildEventGraph, causalDescendants, queryEventTimeline, queryEventTimelinePage } from '../src/cognitive/event-graph.ts';
@@ -110,6 +110,42 @@ test('事件图谱缓存：重复读取复用，access-touch 不失效，事件�
     }
     finally {
         svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+test('事件图持久化快照：重启后复用；未刷盘的脏状态不读旧快照，flush 后补写', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-eventgraph-persist-'));
+    const config = {
+        storeDir: dir, scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: { arbiter: { enabled: false } },
+    };
+    try {
+        const svc = new LocalMemoryService(config);
+        const seed = await svc.save({ scope: 'global', kind: 'fact', content: 'persist seed', episodeId: 'ep-persist', eventAt: 1000 });
+        svc.store.flush();
+        const first = svc.eventGraph();
+        assert.ok(first.facts.some((fact) => fact.id === seed.id));
+        svc.flushSync();
+        const cacheFile = join(dir, 'event-graph-cache.json');
+        const snapshot = JSON.parse(readFileSync(cacheFile, 'utf8'));
+        snapshot.graph.facts[0].content = '来自磁盘快照';
+        writeFileSync(cacheFile, JSON.stringify(snapshot), 'utf8');
+        const svc2 = new LocalMemoryService(config);
+        const loaded = svc2.eventGraph();
+        assert.equal(loaded.facts[0]?.content, '来自磁盘快照', '干净状态下必须优先复用磁盘快照');
+        const next = await svc2.save({ scope: 'global', kind: 'fact', content: 'persist next', episodeId: 'ep-persist', eventAt: 2000 });
+        const beforeFlush = svc2.eventGraph();
+        assert.ok(beforeFlush.facts.some((fact) => fact.id === next.id), '脏状态不能拿旧快照顶替当前内存记录');
+        assert.notEqual(beforeFlush.facts[0]?.content, '来自磁盘快照');
+        svc2.store.flush();
+        const afterFlush = svc2.eventGraph();
+        assert.strictEqual(afterFlush, beforeFlush, 'flush 不应改变同一份内存图，只补写快照');
+        const persisted = JSON.parse(readFileSync(cacheFile, 'utf8'));
+        assert.ok(persisted.graph.facts.some((fact: { id: string }) => fact.id === next.id), 'flush 后缓存文件必须同步到新图');
+        svc2.flushSync();
+    }
+    finally {
         rmSync(dir, { recursive: true, force: true });
     }
 });
