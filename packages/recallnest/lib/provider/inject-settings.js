@@ -82,7 +82,13 @@ export const DEFAULT_AUTO_RECALL_TAGS           = [
                           
                        
  
+                                   
                                  
+                     
+                  
+ 
+                                 
+                          
                            
                            
                                    
@@ -101,6 +107,7 @@ export const DEFAULT_AUTO_RECALL_TAGS           = [
  
 export const DEFAULT_STATE_TTL_MS = 7 * 86400000;
 export const defaultInjectSettings                 = {
+    llm: { mode: 'current', provider: '', model: '' },
     graph: { enabled: true, weight: 0.8 },
     extract: { enabled: false, scope: 'project', maxItems: 3, minChars: 300, maxPerDay: 20 },
     selfTune: { enabled: false, intervalHours: 24, maxChanges: 5 },
@@ -158,6 +165,7 @@ export function normalizeInjectSettings(raw         , base                 = def
         return (value && typeof value === 'object' ? value : {})                           ;
     };
     const recall = section('recall');
+    const llm = section('llm');
     const digest = section('digest');
     const impression = section('impression');
     const policy = section('policy');
@@ -191,6 +199,15 @@ export function normalizeInjectSettings(raw         , base                 = def
         normalizedTags.push(tag);
     }
     return {
+        llm: (() => {
+            const provider = typeof llm.provider === 'string' ? llm.provider.trim().slice(0, 200) : base.llm.provider;
+            const model = typeof llm.model === 'string' ? llm.model.trim().slice(0, 200) : base.llm.model;
+            return {
+                mode: llm.mode === 'selected' && provider !== '' && model !== '' ? 'selected' : 'current',
+                provider,
+                model,
+            };
+        })(),
         recall: {
             enabled: bool(recall.enabled, base.recall.enabled),
             topK: clampInt(recall.topK, 1, 20, base.recall.topK),

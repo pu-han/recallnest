@@ -41,6 +41,18 @@ test('mergeInjectSettings: 只合并已知字段,其余保持原值', () => {
     assert.equal(merged.recall.enabled, true);
     assert.equal(Object.hasOwn(merged, 'nope'), false);
 });
+test('normalizeInjectSettings: LLM 模型选择默认当前模型，指定模型必须 provider+model 完整', () => {
+    assert.deepEqual(normalizeInjectSettings(undefined).llm, { mode: 'current', provider: '', model: '' });
+    const selected = normalizeInjectSettings({ llm: { mode: 'selected', provider: ' openai ', model: ' gpt-4o ' } });
+    assert.deepEqual(selected.llm, { mode: 'selected', provider: 'openai', model: 'gpt-4o' });
+    const incomplete = normalizeInjectSettings({ llm: { mode: 'selected', provider: 'openai', model: '' } });
+    assert.equal(incomplete.llm.mode, 'current');
+    assert.equal(incomplete.llm.provider, 'openai');
+    const merged = mergeInjectSettings(defaultInjectSettings, { llm: { mode: 'selected', provider: 'p', model: 'm' } });
+    assert.equal(merged.llm.mode, 'selected');
+    assert.equal(merged.llm.provider, 'p');
+    assert.equal(merged.llm.model, 'm');
+});
 test('provider: updateInjectSettings 落盘,重启后读回来', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-memory-settings-'));
     try {

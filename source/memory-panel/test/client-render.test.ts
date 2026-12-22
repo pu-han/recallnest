@@ -1156,6 +1156,7 @@ test('设置标签页:读取注入设置、渲染各组开关并能保存', asyn
     const { exports, hooks } = await loadBundle();
     hooks.resetAll();
     const settingsValue = {
+        llm: { mode: 'current', provider: '', model: '' },
         recall: { enabled: true, topK: 5, tokenBudget: 500 },
         digest: { enabled: true, topK: 8, tokenBudget: 400 },
         impression: { enabled: true, chars: 120 },
@@ -1209,7 +1210,7 @@ test('设置标签页:读取注入设置、渲染各组开关并能保存', asyn
     hooks.runEffects();
     await flush();
     const text = textOf(current);
-    for (const label of ['每轮召回', '印象形态', '会话摘要', '记忆使用策略', '硬性规则', '轮末提醒', '检索 · 图增强']) {
+    for (const label of ['LLM 模型选择', '每轮召回', '印象形态', '会话摘要', '记忆使用策略', '硬性规则', '轮末提醒', '检索 · 图增强']) {
         assert.ok(text.includes(label), `设置页应显示「${label}」`);
     }
     assert.equal(collect(current).some((n) => n.tag === 'button' && textOf(n).trim() === '保存设置'), false);

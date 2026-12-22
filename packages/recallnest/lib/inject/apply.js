@@ -1,4 +1,4 @@
-import { canonicalWorkspacePath, evaluateTuningOutcome, normalizeInjectSettings, noteError,                     } from '../provider/kernel.js';
+import { canonicalWorkspacePath, evaluateTuningOutcome, normalizeInjectSettings, noteError, resolveLlmRoute,                     } from '../provider/kernel.js';
                                                    
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
                                                
@@ -190,7 +190,7 @@ export function apply(ctx         , config                     = {}) {
         return fallback;
     };
     // 优先用会话当前模型，没有会话时退回宿主默认模型。
-    const currentModelFor = (sessionId            
+    const hostModelFor = (sessionId            
                          
                       
                 ) => {
@@ -223,6 +223,10 @@ export function apply(ctx         , config                     = {}) {
         catch (error) { noteError("source/memory-inject/src/apply.ts:model", error); }
         return undefined;
     };
+    const currentModelFor = (sessionId            
+                         
+                      
+                ) => resolveLlmRoute(settingsOf().llm, () => hostModelFor(sessionId));
     const recallCfg = ()               => {
         const settings = settingsOf().recall;
         return { enabled: enabled && settings.enabled, topK: settings.topK, tokenBudget: settings.tokenBudget };

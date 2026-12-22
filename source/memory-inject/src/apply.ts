@@ -1,4 +1,4 @@
-import { canonicalWorkspacePath, evaluateTuningOutcome, normalizeInjectSettings, noteError, type InjectSettings } from '../../memory-local/src/kernel.ts';
+import { canonicalWorkspacePath, evaluateTuningOutcome, normalizeInjectSettings, noteError, resolveLlmRoute, type InjectSettings } from '../../memory-local/src/kernel.ts';
 import type { Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { MemoryRecord } from 'dsh-memory';
@@ -190,7 +190,7 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
         return fallback;
     };
     // 优先用会话当前模型，没有会话时退回宿主默认模型。
-    const currentModelFor = (sessionId: string): {
+    const hostModelFor = (sessionId: string): {
         provider: string;
         model: string;
     } | undefined => {
@@ -223,6 +223,10 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
         catch (error) { noteError("source/memory-inject/src/apply.ts:model", error); }
         return undefined;
     };
+    const currentModelFor = (sessionId: string): {
+        provider: string;
+        model: string;
+    } | undefined => resolveLlmRoute(settingsOf().llm, () => hostModelFor(sessionId));
     const recallCfg = (): InjectConfig => {
         const settings = settingsOf().recall;
         return { enabled: enabled && settings.enabled, topK: settings.topK, tokenBudget: settings.tokenBudget };

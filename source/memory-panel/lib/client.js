@@ -2728,6 +2728,15 @@ window.__ModuleLoader__.load({
         let autoSaveTimer = null;
         const SETTINGS_GROUPS = [
             {
+                key: 'llm', title: 'LLM 模型选择',
+                desc: '默认使用当前 DSH 会话模型；也可以指定已注册的第三方 provider/model。设置后，自动抽取、自动调参、回放、归纳和检索重排都使用该路由。',
+                fields: [
+                    { k: 'mode', label: '模型来源', type: 'select', options: [{ value: 'current', label: '当前会话模型（默认）' }, { value: 'selected', label: '指定模型' }], hint: '选“指定模型”时必须同时填写 provider 与 model；未填完整时自动回退到当前模型。' },
+                    { k: 'provider', label: 'Provider', type: 'text', hint: '宿主已注册的 provider id；第三方模型需先在 DSH 的模型 provider 配置中添加。' },
+                    { k: 'model', label: 'Model', type: 'text', hint: 'provider 下的模型 id；默认留空使用当前会话模型。' },
+                ],
+            },
+            {
                 key: 'recall', title: '每轮召回',
                 desc: '按本轮用户消息检索记忆并插入上下文；内容没变不会重复注入。',
                 fields: [

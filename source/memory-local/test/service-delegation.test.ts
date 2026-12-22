@@ -77,6 +77,60 @@ test('包装实例自动委托未显式转发的方法（从根上消灭漏转�
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('CordisMemoryService: LLM 模型选择默认当前模型，指定第三方 provider 后能力快照标记 selected', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-delegation-llm-'));
+    const llm = {
+        stream: async function* () { },
+        listProviders: () => [{ id: 'host', name: 'Host' }, { id: 'third', name: 'Third' }],
+    };
+    const ctx = {
+        effect() { },
+        on() { },
+        inject() { },
+        get(name: string) {
+            if (name === 'llm')
+                return llm;
+            if (name === 'agents')
+                return { currentInitiator: () => ({ model: { current: () => ({ provider: 'host', model: 'current-model' }) } }) };
+            if (name === 'agentDefaultModel')
+                return { currentSelection: () => ({ provider: 'host', model: 'default-model' }) };
+            return undefined;
+        },
+    };
+    const svc = new CordisMemoryService(ctx as never, {
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+    });
+    try {
+        const base = svc.capabilities();
+        assert.equal(base.llm.available, true);
+        assert.equal(base.llm.provider, 'host');
+        assert.equal(base.llm.model, 'current-model');
+        assert.equal(base.llm.source, 'current');
+        assert.equal(base.llm.enabled, false);
+        svc.updateInjectSettings({
+            extract: { enabled: true },
+            llm: { mode: 'selected', provider: 'third', model: 'model-x' },
+        });
+        const selected = svc.capabilities();
+        assert.equal(selected.mode, 'llm-only');
+        assert.equal(selected.llm.source, 'selected');
+        assert.equal(selected.llm.provider, 'third');
+        assert.equal(selected.llm.model, 'model-x');
+        assert.equal(selected.features.extract?.available, true);
+        svc.updateInjectSettings({ llm: { mode: 'selected', provider: 'missing', model: 'm' } });
+        const missing = svc.capabilities();
+        assert.equal(missing.llm.available, false);
+        assert.equal(missing.llm.reason, 'provider-unavailable');
+        assert.equal(missing.llm.source, 'selected');
+        assert.equal(missing.mode, 'minimal');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 test('契约：工具 / 面板调用的服务方法必须在包装层显式转发', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');

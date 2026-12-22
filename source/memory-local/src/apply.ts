@@ -2,6 +2,7 @@ import { noteError } from './errors.ts';
 import { Service, type Context } from '@deepseek-ai/cordis';
 import type { MemoryHit, MemoryListInput, MemoryQuery, MemoryRecord, MemorySaveInput, MemoryScope, } from 'dsh-memory';
 import { LocalMemoryService, type MemoryLocalConfig } from './index.ts';
+import { resolveLlmRoute } from './llm-route.ts';
 import { MemoryEventBus, type MemoryEventSink } from './events.ts';
 import type { MemoryStore } from './store.ts';
 export const name = 'dsh-memory-local';
@@ -125,9 +126,10 @@ export class CordisMemoryService extends Service {
                 type: string;
                 textDelta?: string;
             }>;
+            listProviders?: () => unknown;
         } | undefined;
         // 当前会话优先，没有发起者时退回宿主默认模型。
-        const currentSelection = (): {
+        const currentHostSelection = (): {
             provider: string;
             model: string;
         } | undefined => {
@@ -160,27 +162,51 @@ export class CordisMemoryService extends Service {
             catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
             return undefined;
         };
+        const resolveMemorySelection = (): {
+            provider: string;
+            model: string;
+            source: 'current' | 'selected';
+        } | undefined => {
+            return resolveLlmRoute(this.impl.injectSettings().llm, currentHostSelection);
+        };
         this.impl.setLlmCapabilityProvider(() => {
             if (!llm?.stream)
                 return { available: false, reason: 'llm-unavailable', source: 'none' };
-            const selection = currentSelection();
+            const selection = resolveMemorySelection();
             if (selection === undefined)
                 return { available: false, reason: 'no-model', source: 'current' };
+            if (selection.source === 'selected' && typeof llm.listProviders === 'function') {
+                try {
+                    const providers = llm.listProviders();
+                    if (Array.isArray(providers) && providers.length > 0
+                        && !providers.some((provider) => provider !== null && typeof provider === 'object'
+                            && (provider as { id?: unknown }).id === selection.provider)) {
+                        return {
+                            available: false,
+                            provider: selection.provider,
+                            model: selection.model,
+                            source: 'selected',
+                            reason: 'provider-unavailable',
+                        };
+                    }
+                }
+                catch (error) { noteError("source/memory-local/src/apply.ts:llm-providers", error); }
+            }
             return {
                 available: true,
                 provider: selection.provider,
                 model: selection.model,
-                source: 'current',
+                source: selection.source,
             };
         });
         if (!llmCfg?.enabled || !llm?.stream)
             return;
         this.impl.setLlmModelLabel(() => {
-            const selection = currentSelection();
+            const selection = resolveMemorySelection();
             return selection === undefined ? 'current' : `${selection.provider}/${selection.model}`;
         });
         this.impl.setLlmInvoke(async ({ system, prompt, signal }) => {
-            const selection = currentSelection();
+            const selection = resolveMemorySelection();
             if (selection === undefined)
                 return '';
             const chunks: string[] = [];
