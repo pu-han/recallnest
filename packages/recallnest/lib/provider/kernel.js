@@ -1,6 +1,7 @@
 export { noteError } from './errors.js';
 export { canonicalWorkspacePath, defaultScopeDescription, isAbsoluteWorkspacePath, normalizeScopeInput, resolveCurrentScopes, resolveScopeRef, scopeDisplayName, sessionShortId,               } from './scope.js';
 export { normalizeInjectSettings,                                                                                       } from './inject-settings.js';
+export { MEMORY_FEATURE_SPECS,                         } from './capability.js';
 export { TUNE_REGISTRY, getTunableSpec, validateTunableValue,                   } from './tunables.js';
 export { resolveLlmRoute } from './llm-route.js';
 export { estimateTokens } from './rerank.js';

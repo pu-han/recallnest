@@ -1,4 +1,4 @@
-import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimelinePage, resolveScopeRef, subgraphOfEventGraph,                                                                                                       } from '../provider/kernel.js';
+import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimelinePage, resolveScopeRef, subgraphOfEventGraph,                                                                                                                                } from '../provider/kernel.js';
                                               
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -136,6 +136,7 @@ import { dirname, resolve } from 'node:path';
                                                                       
  
                                     
+                                        
                                    
                    
                       
@@ -1187,6 +1188,7 @@ function applySummaryDedupe(opts                    , exec         , records    
                                        
       
                                     
+                                      
  
 function scopeDescriptions(service                   , agent         )                      {
     const out = new Map                ();
@@ -1201,6 +1203,23 @@ function scopeDescriptions(service                   , agent         )          
     }
     catch (error) { noteError("source/tool-memory/src/index.ts", error); }
     return out;
+}
+export function memoryStatusTool(opts                    )            
+                         
+                       {
+    return {
+        name: 'memory_status',
+        description: 'Read the current memory capability snapshot: effective three-tier mode (full / local / minimal / llm-only), vector and LLM health, active model route, per-feature availability and fallback reasons, and configuration issues. Automatic LLM features remain off unless explicitly enabled. Read-only.',
+        parameters: {
+            description: { type: 'string', description: DESCRIPTION_PARAM_DESCRIPTION },
+        },
+        async execute(_args)                              {
+            const service = svc(opts);
+            if (typeof service.capabilities !== 'function')
+                throw toolError(new MemoryToolError('UNSUPPORTED', '当前 provider 不支持能力快照（请升级 @pu-han/recallnest）'));
+            return service.capabilities();
+        },
+    };
 }
 export function memorySearchTool(opts                    )                                     {
     return {
@@ -1346,6 +1365,14 @@ export function memorySearchTool(opts                    )                      
                     if (searchDiagnostics.latencyMs === undefined)
                         searchDiagnostics.latencyMs = Date.now() - searchStartedAt;
                     result.diagnostics = { ...searchDiagnostics, returned: result.records.length };
+                    if (typeof service.capabilities === 'function') {
+                        try {
+                            result.capabilities = service.capabilities();
+                        }
+                        catch (error) {
+                            noteError("source/tool-memory/src/index.ts:search-capabilities", error);
+                        }
+                    }
                 }
                 return result;
             }
@@ -3246,6 +3273,7 @@ export function memoryTools(opts                    ) {
         memory_diff: memoryDiffTool(opts),
         memory_pin: memoryPinTool(opts),
         memory_search: memorySearchTool(opts),
+        memory_status: memoryStatusTool(opts),
         memory_forget: memoryForgetTool(opts),
         memory_list: memoryListTool(opts),
         memory_scopes: memoryScopesTool(opts),

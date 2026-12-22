@@ -1,5 +1,5 @@
 import type { BlockResult, EventsResult, ExportResult, GetResult, GetField, HookRecordView, HooksResult, ImportResult, ListResult, MemoryBlockView, RestoreResult, ScopesToolResult, SearchResult, WithheldReason } from './index.ts';
-import { scopeDisplayName } from '../../memory-local/src/kernel.ts';
+import { MEMORY_FEATURE_SPECS, scopeDisplayName, type CapabilitySnapshot } from '../../memory-local/src/kernel.ts';
 export type ScopeLabel = (scope: string) => string;
 export type WithheldInfo = {
     count: number;
@@ -67,6 +67,67 @@ function diagnosticsLine(diagnostics: SearchResult['diagnostics']): string {
         parts.push(`重排 ${diagnostics.rerank}`);
     return parts.length === 0 ? '' : `检索诊断：${parts.join(' · ')}`;
 }
+const CAPABILITY_REASON_TEXT: Readonly<Record<string, string>> = {
+    ok: '正常',
+    'vector-disabled': '向量已关闭',
+    'vector-unconfigured': '向量未配置',
+    'vector-warming': '向量预热中',
+    'vector-unhealthy': '向量不可用',
+    'llm-unavailable': 'LLM 服务不可用',
+    'no-model': '未选择可用模型',
+    'provider-unavailable': '模型 provider 未注册',
+    'model-unavailable': '模型不在宿主目录',
+    'model-checking': '模型校验中',
+    'llm-circuit-open': 'LLM 熔断中',
+    'llm-probe-failed': '能力探测失败',
+};
+function capabilityReason(reason: unknown): string {
+    if (typeof reason !== 'string' || reason === '')
+        return '';
+    return CAPABILITY_REASON_TEXT[reason] ?? reason;
+}
+function capabilitySummary(capability: CapabilitySnapshot | undefined): string {
+    if (capability === undefined)
+        return '';
+    const vector = capability.vector.available ? '可用' : capability.vector.enabled ? `不可用（${capabilityReason(capability.vector.reason)}）` : '关闭';
+    const llm = capability.llm.available ? '可用' : capability.llm.enabled ? `不可用（${capabilityReason(capability.llm.reason)}）` : '关闭';
+    const fallback = capability.reasons.length > 0 ? ` · 回退 ${capability.reasons.map(capabilityReason).join('/')}` : '';
+    return `能力：${capability.label}（${capability.mode}） · 向量 ${vector} · LLM ${llm}${fallback}`;
+}
+export function renderStatusResult(value: CapabilitySnapshot): string {
+    const vector = value.vector;
+    const llm = value.llm;
+    const vectorState = vector.available
+        ? `可用${vector.model ? ` · ${vector.model}${vector.dims ? ` (${vector.dims}d)` : ''}` : ''}`
+        : vector.enabled ? `不可用（${capabilityReason(vector.reason)}）` : '关闭';
+    const llmRoute = llm.provider || llm.model ? ` · ${llm.provider || '?'}/${llm.model || '?'}` : '';
+    const llmSource = llm.source && llm.source !== 'none' ? ` · ${llm.source === 'selected' ? '指定模型' : '当前模型'}` : '';
+    const llmState = (llm.available
+        ? '可用'
+        : llm.enabled ? `不可用（${capabilityReason(llm.reason)}）` : '关闭') + llmRoute + llmSource;
+    const labels = new Map(MEMORY_FEATURE_SPECS.map((spec) => [spec.id, spec.label]));
+    const features = Object.entries(value.features).map(([id, feature]) => {
+        const label = labels.get(id) ?? id;
+        const state = feature.available
+            ? '可用'
+            : feature.enabled ? `不可用（${capabilityReason(feature.reason)}）` : '关闭';
+        return `${label}=${state}`;
+    });
+    const lines = [
+        `记忆能力：${value.label}（${value.mode}） · revision ${value.revision}`,
+        `向量：${vectorState}`,
+        `LLM：${llmState}`,
+    ];
+    if (features.length > 0)
+        lines.push(`功能：${features.join('；')}`);
+    if (value.reasons.length > 0)
+        lines.push(`回退原因：${value.reasons.map(capabilityReason).join('、')}`);
+    if (value.issues.length > 0)
+        lines.push(`问题：${value.issues.map((issue) => `${issue.severity}:${issue.code}=${issue.message}`).join('；')}`);
+    if (value.cause !== undefined && value.cause !== '')
+        lines.push(`最近触发：${value.cause}`);
+    return lines.join('\n');
+}
 export function renderWithheldNote(withheld: WithheldInfo | undefined): string {
     if (withheld === undefined || withheld.count <= 0)
         return '';
@@ -115,12 +176,13 @@ export function renderSearchResult(value: SearchResult, label: ScopeLabel): stri
     const note = index !== '' && value.withheld?.reason === 'out-of-scope'
         ? ''
         : renderWithheldNote(value.withheld);
+    const capability = capabilitySummary(value.capabilities);
     if (value.records.length === 0) {
         const hint = value.coverage?.covered === false && value.coverage.hint !== undefined ? value.coverage.hint : '';
         const diagnostics = diagnosticsLine(value.diagnostics);
-        if (note === '' && index === '' && hint === '' && diagnostics === '')
+        if (note === '' && index === '' && hint === '' && diagnostics === '' && capability === '')
             return '没有找到相关记忆。';
-        return ['没有找到可见范围内的相关记忆。', hint, index, note, diagnostics].filter((part) => part !== '').join('\n\n');
+        return ['没有找到可见范围内的相关记忆。', hint, index, note, diagnostics, capability].filter((part) => part !== '').join('\n\n');
     }
     const shown: string[] = [];
     const bare: string[] = [];
@@ -137,7 +199,7 @@ export function renderSearchResult(value: SearchResult, label: ScopeLabel): stri
     const body = [shown.join('\n'), bare.join('\n')].filter((part) => part !== '').join('\n\n');
     const coverageNote = value.coverage?.covered === false && value.coverage.hint !== undefined ? value.coverage.hint : '';
     const diagnostics = diagnosticsLine(value.diagnostics);
-    const tail = [bare.length > 0 ? DEDUPE_NOTE : '', index, note, coverageNote, diagnostics].filter((part) => part !== '').join('\n\n');
+    const tail = [bare.length > 0 ? DEDUPE_NOTE : '', index, note, coverageNote, diagnostics, capability].filter((part) => part !== '').join('\n\n');
     return tail === '' ? body : `${body}\n\n${tail}`;
 }
 export function renderListResult(value: ListResult, label: ScopeLabel): string {

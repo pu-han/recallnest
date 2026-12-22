@@ -48,6 +48,31 @@ test('面板 /settings:GET 返回默认设置', async () => {
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('面板 /status 与 /capabilities:返回能力快照、模式与功能可用性', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-memory-panel-capability-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' }, dualProcess: { enabled: false } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    try {
+        const status = fakeRes();
+        await handleRequest(ctxWith(svc), ROUTE, get(`${ROUTE}/status`), status);
+        assert.equal(status.out.status, 200);
+        assert.equal(status.out.body.value.capabilities.mode, 'minimal');
+        assert.equal(status.out.body.value.capabilities.features.vectorSearch.enabled, false);
+        const caps = fakeRes();
+        await handleRequest(ctxWith(svc), ROUTE, get(`${ROUTE}/capabilities`), caps);
+        assert.equal(caps.out.status, 200);
+        assert.equal(caps.out.body.value.mode, 'minimal');
+        assert.ok(Array.isArray(caps.out.body.value.issues));
+        svc.flushSync();
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 test('面板 /llm/models:返回宿主 provider/model 目录与当前路由', async () => {
     const catalog = {
         available: true,

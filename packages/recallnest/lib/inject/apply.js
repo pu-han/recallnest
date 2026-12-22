@@ -767,7 +767,7 @@ export function apply(ctx         , config                     = {}) {
             },
         });
     };
-    const MEMORY_TOOL_NAMES = new Set(['memory_save', 'memory_search', 'memory_forget', 'memory_list', 'memory_get', 'memory_scopes', 'memory_block']);
+    const MEMORY_TOOL_NAMES = new Set(['memory_save', 'memory_search', 'memory_status', 'memory_forget', 'memory_list', 'memory_get', 'memory_scopes', 'memory_block']);
     const rememberMemoryToolCall = (sessionId        , data                         )       => {
         const callId = typeof data.callId === 'string' ? data.callId : undefined;
         const tool = typeof data.name === 'string' ? data.name : undefined;

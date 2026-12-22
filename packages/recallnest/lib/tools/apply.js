@@ -1,7 +1,7 @@
 import { noteError, scopeDisplayName, sessionShortId,               } from '../provider/kernel.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { memoryTools,                                                                                        } from './index.js';
-import { renderBlockResult, renderEventsResult, renderExportResult, renderGetResult, renderHooksResult, renderImportResult, renderListResult, renderRestoreResult, renderScopesResult, renderSearchResult } from './render.js';
+import { renderBlockResult, renderEventsResult, renderExportResult, renderGetResult, renderHooksResult, renderImportResult, renderListResult, renderRestoreResult, renderScopesResult, renderSearchResult, renderStatusResult } from './render.js';
 export const name = 'dsh-tool-memory';
 export const inject = ['tools', 'memory'];
                                    
@@ -141,6 +141,7 @@ export function apply(ctx     , config                   = {}) {
                      )?.agent;
         return renderSearchResult(value, (scope) => renderScope(scope, agent));
     });
+    register(tools.memory_status, (value) => renderStatusResult(value));
     register(tools.memory_forget, (value) => (value.removed === 0 ? '没有匹配的记忆。' : `已删除 ${value.removed} 条记忆。`));
     register(tools.memory_list, (value, _args, exec) => {
         const agent = (exec     

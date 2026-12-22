@@ -932,6 +932,38 @@ test('空状态:还没有记忆,居中一行', async () => {
     assert.ok(empty, '空状态节点存在');
     assert.equal((empty!.children ?? []).map((c) => c.text).join(''), '还没有记忆');
 });
+test('能力状态卡:展示三档模式、向量/LLM健康、回退原因与功能可用性', async () => {
+    const { hooks } = await loadBundle();
+    hooks.resetAll();
+    const tree = await mountPanel(hooks, {
+        scopes: [],
+        embedServer: null,
+        capabilities: {
+            schemaVersion: 1,
+            revision: 7,
+            generatedAt: 1700000000000,
+            mode: 'minimal',
+            label: '底线',
+            vector: { enabled: false, configured: false, healthy: false, available: false, reason: 'vector-disabled' },
+            llm: { enabled: true, available: false, provider: 'host', model: 'm', source: 'current', reason: 'llm-circuit-open' },
+            features: {
+                vectorSearch: { enabled: false, available: false, requires: 'vector' },
+                extract: { enabled: true, available: false, requires: 'llm', reason: 'llm-circuit-open' },
+            },
+            reasons: ['vector-disabled', 'llm-circuit-open'],
+            issues: [{ code: 'llm-unavailable', severity: 'warn', message: 'LLM 不可用' }],
+            cause: 'test',
+        },
+    }, undefined, 'records');
+    const text = textOf(tree());
+    assert.ok(text.includes('能力状态'), '显示能力状态卡');
+    assert.ok(text.includes('底线'), '显示当前有效模式');
+    assert.ok(text.includes('向量：关闭'), '显示向量关闭');
+    assert.ok(text.includes('LLM：LLM 熔断中'), '显示 LLM 降级原因');
+    assert.ok(text.includes('LLM 自动抽取: 不可用（LLM 熔断中）'), '显示功能不可用原因');
+    assert.ok(text.includes('回退原因：向量已关闭、LLM 熔断中'), '显示回退原因');
+    assert.ok(text.includes('llm-unavailable: LLM 不可用'), '显示配置问题');
+});
 test('下拉列表:点选项选中,点列表外面(或 Esc)关闭', async () => {
     const { hooks } = await loadBundle();
     hooks.resetAll();

@@ -9,6 +9,7 @@ description: 排查记忆系统为什么没召回、为什么注入了某条、�
 依次检查，不要跳步：
 
 - 作用域：目标记录是否在本次检索的 scope 里（`memory_scopes` list 看目录）。
+- 能力：先 `memory_status` 看当前是三档中的哪一档、向量/LLM 是否可用、模型路由与降级原因；`memory_search(explain=true)` 也会附能力快照。
 - 可见性：是否被 `memory_block` 屏蔽、是否属于已归档 session、是否已过期。
 - 退役：是否被新版本 `supersedes`（用 `memory_diff` 看链）。
 - 失效：是否被自动冲突裁决写入了 `validUntil`（用 `memory_get` 的 fields 取 `validFrom`/`validUntil`，或看面板「审计」的冲突裁决）。互补记录不应互相失效。

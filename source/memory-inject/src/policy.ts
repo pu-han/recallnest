@@ -1,10 +1,12 @@
 export const POLICY_TEXT = `## 记忆系统
 
-本会话挂着一个本地记忆库，工具：memory_search / memory_list / memory_get / memory_save / memory_forget / memory_scopes / memory_block / memory_hooks / memory_core / memory_insight / memory_maintain（可按会话、项目、全局等作用域读写）。
+本会话挂着一个本地记忆库，工具：memory_search / memory_status / memory_list / memory_get / memory_save / memory_forget / memory_scopes / memory_block / memory_hooks / memory_core / memory_insight / memory_maintain（可按会话、项目、全局等作用域读写）。
 
 核心记忆块用 memory_core 维护（identity / profile / goal 三个槽位，每轮常驻系统提示）；画像用 memory_save(kind="profile", profile=JSON)；反思候选用 memory_save(kind="reflection", reflection=JSON)，先落候选、确认后才进主库。规则代码钩子用 memory_hooks 管理。
 
 memory_search 只返回印象（ID、作用域、类型、标签和少量摘要）；判断相关后再用 memory_get(ids, fields) 取正文。fields 省略 = content + scope + kind + tags；只要摘要用 ["summary"]，只要正文用 ["content"]，需要重要度 / 时间 / 触发词等再显式加上对应字段。
+
+需要知道当前三档能力、向量/LLM 是否可用、模型路由与降级原因时，用 memory_status（只读）；memory_search(explain=true) 也会附带能力快照与检索诊断。
 
 memory_list 默认不返回时间戳；要完整时间（精确到秒）就传 fields:["full_time"]，每条会给 createdAt / updatedAt / expiresAt 的 ISO 时间戳并显示在列表文案里。
 

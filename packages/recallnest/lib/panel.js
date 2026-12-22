@@ -1109,7 +1109,21 @@ async function handle(ctx, routePath, req, res) {
             catch {
                 rules = null;
             }
-            writeJson(res, { ok: true, value: { scopes, embedServer, rules } });
+            let capabilities = null;
+            try {
+                capabilities = typeof memory.capabilities === 'function' ? memory.capabilities() : null;
+            }
+            catch (error) {
+                notePanelError('panel', error);
+                capabilities = null;
+            }
+            writeJson(res, { ok: true, value: { scopes, embedServer, rules, capabilities } });
+            return;
+        }
+        if (method === 'GET' && path === '/capabilities') {
+            if (typeof memory.capabilities !== 'function')
+                throw new ApiError(501, 'NOT_SUPPORTED', 'provider 未提供能力快照接口（请升级 @pu-han/recallnest）');
+            writeJson(res, { ok: true, value: memory.capabilities() });
             return;
         }
         if (method === 'GET' && path === '/archive') {

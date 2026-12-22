@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GET_FIELDS, memoryGetTool, type SearchResult, memoryListTool, memorySaveTool, memorySearchTool, resolveGetFields, summarize, } from '../src/index.ts';
-import { DEDUPE_NOTE, renderGetResult, renderHooksResult, renderListResult, renderSearchResult } from '../src/render.ts';
+import { GET_FIELDS, memoryGetTool, type SearchResult, memoryListTool, memorySaveTool, memorySearchTool, memoryStatusTool, resolveGetFields, summarize, } from '../src/index.ts';
+import { DEDUPE_NOTE, renderGetResult, renderHooksResult, renderListResult, renderSearchResult, renderStatusResult } from '../src/render.ts';
 const LONG = '长'.repeat(300);
 const record = {
     id: 'abcdef12-3456-7890-abcd-ef1234567890',
@@ -69,6 +69,18 @@ test('memory_search explain: 返回路径与激活场分解，默认不返回', 
     };
     const explained = {
         ...service,
+        capabilities: () => ({
+            schemaVersion: 1,
+            revision: 3,
+            generatedAt: 1700000000000,
+            mode: 'local',
+            label: '纯本地',
+            vector: { enabled: true, configured: true, healthy: true, available: true, reason: 'ok' },
+            llm: { enabled: false, available: false, reason: 'llm-unavailable', source: 'none' },
+            features: { rerank: { enabled: false, available: false, requires: 'llm' } },
+            reasons: [],
+            issues: [],
+        }),
         search: async (input: unknown) => {
             const diagnostics = (input as { diagnostics?: Record<string, unknown> }).diagnostics;
             if (diagnostics !== undefined) {
@@ -101,6 +113,7 @@ test('memory_search explain: 返回路径与激活场分解，默认不返回', 
         returned: 1,
         rerank: 'http',
     });
+    assert.equal(result.capabilities?.mode, 'local');
     const text = renderSearchResult(result, label);
     assert.match(text, /双过程快通道/);
     assert.match(text, /词法 0\.80（覆盖 90%）/);
@@ -109,8 +122,41 @@ test('memory_search explain: 返回路径与激活场分解，默认不返回', 
     assert.match(text, /检索诊断：耗时 1\.2ms/);
     assert.match(text, /低分淘汰 1/);
     assert.match(text, /激活分解/);
+    assert.match(text, /能力：纯本地（local） · 向量 可用 · LLM 关闭/);
     const plain = await memorySearchTool({ getService: () => service }).execute({ query: 'pnpm' });
     assert.equal(plain.records[0]!.explain, undefined);
+});
+test('memory_status：返回能力快照并按模式/降级原因渲染', async () => {
+    const snapshot = {
+        schemaVersion: 1 as const,
+        revision: 9,
+        generatedAt: 1700000000000,
+        mode: 'minimal' as const,
+        label: '底线',
+        vector: { enabled: false, configured: false, healthy: false, available: false, reason: 'vector-disabled' },
+        llm: { enabled: true, available: false, provider: 'host', model: 'm', source: 'current' as const, reason: 'llm-circuit-open' },
+        features: {
+            vectorSearch: { enabled: false, available: false, requires: 'vector' as const },
+            extract: { enabled: true, available: false, requires: 'llm' as const, reason: 'llm-circuit-open' },
+        },
+        reasons: ['vector-disabled', 'llm-circuit-open'],
+        issues: [{ code: 'llm-unavailable', severity: 'warn' as const, message: 'LLM 不可用' }],
+        cause: 'test',
+    };
+    const tool = memoryStatusTool({ getService: () => ({ capabilities: () => snapshot } as never) });
+    const result = await tool.execute({ description: '查看能力' });
+    assert.equal(result.mode, 'minimal');
+    assert.equal(result.vector.reason, 'vector-disabled');
+    assert.equal(result.features.extract?.reason, 'llm-circuit-open');
+    const text = renderStatusResult(result);
+    assert.match(text, /记忆能力：底线（minimal） · revision 9/);
+    assert.match(text, /向量：关闭/);
+    assert.match(text, /LLM：不可用（LLM 熔断中） · host\/m · 当前模型/);
+    assert.match(text, /LLM 自动抽取=不可用（LLM 熔断中）/);
+    assert.match(text, /回退原因：向量已关闭、LLM 熔断中/);
+    assert.match(text, /问题：warn:llm-unavailable=LLM 不可用/);
+    const unsupported = memoryStatusTool({ getService: () => ({}) as never });
+    await assert.rejects(() => unsupported.execute({ description: '查看能力' }), /能力快照/);
 });
 test('memory_get 默认字段与原行为一致：content + scope + kind + tags', async () => {
     const tool = memoryGetTool({ getService: () => service });
