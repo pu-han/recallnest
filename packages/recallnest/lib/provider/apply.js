@@ -120,16 +120,12 @@ export class CordisMemoryService extends Service {
     }
             attachRerank(ctx         , config                   )       {
         const llmCfg = config.retrieval?.llm;
-        if (!llmCfg?.enabled)
-            return;
         const llm = ctx.get('llm')     
                                                      
                              
                                    
                
                      ;
-        if (!llm?.stream)
-            return;
         // 当前会话优先，没有发起者时退回宿主默认模型。
         const currentSelection = (    
                              
@@ -164,6 +160,21 @@ export class CordisMemoryService extends Service {
             catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
             return undefined;
         };
+        this.impl.setLlmCapabilityProvider(() => {
+            if (!llm?.stream)
+                return { available: false, reason: 'llm-unavailable', source: 'none' };
+            const selection = currentSelection();
+            if (selection === undefined)
+                return { available: false, reason: 'no-model', source: 'current' };
+            return {
+                available: true,
+                provider: selection.provider,
+                model: selection.model,
+                source: 'current',
+            };
+        });
+        if (!llmCfg?.enabled || !llm?.stream)
+            return;
         this.impl.setLlmModelLabel(() => {
             const selection = currentSelection();
             return selection === undefined ? 'current' : `${selection.provider}/${selection.model}`;
@@ -203,6 +214,15 @@ export class CordisMemoryService extends Service {
     }
     stopEmbedServerManually()                                                            {
         return this.impl.stopEmbedServerManually();
+    }
+    capabilities()                                                 {
+        return this.impl.capabilities();
+    }
+    refreshCapabilities(reason         )                                                        {
+        return this.impl.refreshCapabilities(reason);
+    }
+    subscribeCapabilities(listener                                                            )                                                          {
+        return this.impl.subscribeCapabilities(listener);
     }
     installVectorBackend(override                                                            )       {
         this.impl.installVectorBackend(override ?? {});

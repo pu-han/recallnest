@@ -33,6 +33,7 @@ import { activationFieldSelect, type ActivationBreakdown, type ActivationInput }
 import { AssociationStore } from './cognitive/association-store.ts';
 import { calibrationReport, type CalibrationReport, type MetacognitionSample } from './cognitive/metacognition.ts';
 import { buildEventGraph, queryEventTimeline, type EventGraph, type EventGraphFact } from './cognitive/event-graph.ts';
+import { resolveCapabilitySnapshot, type CapabilityFeatureInput, type CapabilityLlmInput, type CapabilitySnapshot } from './capability.ts';
 import { EntityIndex } from './retrieval/entity-index.ts';
 import { acquireInstanceLock, releaseInstanceLock } from './instance-lock.ts';
 import { inferMemoryType, parseMemoryType, typeIntentBoost, type MemoryType } from './cognitive/memory-type.ts';
@@ -1640,6 +1641,10 @@ export class LocalMemoryService implements MemoryServiceApi {
     private rerankCache = new RerankCache();
     private llmInvoke: LlmInvoke | null = null;
     private llmModelLabel: () => string = () => 'current';
+    private llmCapabilityProvider: (() => CapabilityLlmInput) | null = null;
+    private capabilityListeners = new Set<(snapshot: CapabilitySnapshot) => void>();
+    private capabilityRevision = 0;
+    private capabilityCause: string | undefined;
     private rerankFetch: typeof fetch | undefined;
     private defaultWriteScope: 'session' | 'project' | 'global' = 'session';
     private projectScope: MemoryScope | undefined;
@@ -2108,6 +2113,7 @@ export class LocalMemoryService implements MemoryServiceApi {
         catch (error) {
             console.warn(`[dsh-memory-local] 无法写入注入设置 ${this.settingsPath}: ${error instanceof Error ? error.message : String(error)}`);
         }
+        this.refreshCapabilities('settings:inject');
         return this.injectSettings();
     }
     private loadInjectSettings(fromConfig: unknown, hooksFromConfig?: unknown): InjectSettings {
@@ -2418,8 +2424,10 @@ export class LocalMemoryService implements MemoryServiceApi {
             console.warn('[dsh-memory-local] embed server: 启动超时,检索继续走词法降级');
         return state;
     }
-    startEmbedServerManually(): Promise<EmbedServerState> {
-        return this.ensureEmbedServer(25000);
+    async startEmbedServerManually(): Promise<EmbedServerState> {
+        const state = await this.ensureEmbedServer(25000);
+        this.refreshCapabilities('vector:start');
+        return state;
     }
     stopEmbedServerManually(): {
         stopped: boolean;
@@ -2430,7 +2438,9 @@ export class LocalMemoryService implements MemoryServiceApi {
             return { stopped: false, reason: 'NOT_RUNNING' };
         if (!mgr.isOwned)
             return { stopped: false, reason: 'EXTERNAL_INSTANCE' };
-        return { stopped: mgr.stop(), reason: mgr.isOwned ? 'NOT_RUNNING' : 'STOPPED' };
+        const result = { stopped: mgr.stop(), reason: mgr.isOwned ? 'NOT_RUNNING' : 'STOPPED' } as const;
+        this.refreshCapabilities('vector:stop');
+        return result;
     }
     async embedServerStatus(): Promise<{
         enabled: boolean;
@@ -2842,6 +2852,7 @@ export class LocalMemoryService implements MemoryServiceApi {
             ...(override.custom !== undefined ? { customModel: override.custom } : {}),
             ...(override.flavor !== undefined ? { flavor: override.flavor } : {}),
         });
+        this.refreshCapabilities('vector:model');
         return cfg.flavor;
     }
     private bootstrapVectorBackend(): void {
@@ -3508,6 +3519,70 @@ export class LocalMemoryService implements MemoryServiceApi {
     }
     setProjectScope(scope: MemoryScope): void {
         this.projectScope = scope;
+    }
+    setLlmCapabilityProvider(provider: (() => CapabilityLlmInput) | null): void {
+        this.llmCapabilityProvider = provider;
+        this.refreshCapabilities('llm-route');
+    }
+    subscribeCapabilities(listener: (snapshot: CapabilitySnapshot) => void): () => void {
+        this.capabilityListeners.add(listener);
+        return () => { this.capabilityListeners.delete(listener); };
+    }
+    capabilities(): CapabilitySnapshot {
+        const diagnostics = this.retrievalDiagnostics();
+        const inject = this.injectSettings();
+        const features: Record<string, CapabilityFeatureInput> = {
+            rerank: { enabled: this.cfg.llm.enabled, requires: 'llm' },
+            extract: { enabled: inject.extract.enabled, requires: 'llm' },
+            selfTune: { enabled: inject.selfTune.enabled, requires: 'llm' },
+            replay: { enabled: inject.replay.enabled, requires: 'llm' },
+            induction: { enabled: inject.induction.enabled, requires: 'llm' },
+        };
+        return resolveCapabilitySnapshot({
+            vector: {
+                enabled: diagnostics.vectorEnabled,
+                configured: diagnostics.vectorConfigured,
+                healthy: diagnostics.vectorHealthy,
+                warming: diagnostics.warming,
+                model: this.cfg.vector.model,
+                dims: this.cfg.vector.dims,
+            },
+            llm: this.readLlmCapability(),
+            features,
+        }, {
+            revision: this.capabilityRevision,
+            ...(this.capabilityCause !== undefined ? { cause: this.capabilityCause } : {}),
+        });
+    }
+    refreshCapabilities(reason?: string): CapabilitySnapshot {
+        this.capabilityRevision += 1;
+        if (reason !== undefined)
+            this.capabilityCause = reason;
+        const snapshot = this.capabilities();
+        for (const listener of [...this.capabilityListeners]) {
+            try {
+                listener(snapshot);
+            }
+            catch (error) {
+                noteError('source/memory-local/src/index.ts:capability-listener', error);
+            }
+        }
+        return snapshot;
+    }
+    private readLlmCapability(): CapabilityLlmInput {
+        if (this.llmCapabilityProvider === null)
+            return { available: false, reason: 'llm-unavailable', source: 'none' };
+        try {
+            const llm = this.llmCapabilityProvider();
+            return {
+                ...llm,
+                ...(llm.available ? {} : { reason: llm.reason ?? 'llm-unavailable' }),
+            };
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:capability-llm', error);
+            return { available: false, reason: 'llm-probe-failed', source: 'none' };
+        }
     }
     private get defaultProjectScope(): MemoryScope {
         return (this.projectScope ?? `project:${process.cwd()}`) as MemoryScope;

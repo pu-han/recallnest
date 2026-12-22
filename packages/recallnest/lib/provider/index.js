@@ -33,6 +33,7 @@ import { activationFieldSelect,                                                }
 import { AssociationStore } from './cognitive/association-store.js';
 import { calibrationReport,                                                  } from './cognitive/metacognition.js';
 import { buildEventGraph, queryEventTimeline,                                      } from './cognitive/event-graph.js';
+import { resolveCapabilitySnapshot,                                                                               } from './capability.js';
 import { EntityIndex } from './retrieval/entity-index.js';
 import { acquireInstanceLock, releaseInstanceLock } from './instance-lock.js';
 import { inferMemoryType, parseMemoryType, typeIntentBoost,                 } from './cognitive/memory-type.js';
@@ -1640,6 +1641,10 @@ export class LocalMemoryService                             {
             rerankCache = new RerankCache();
             llmInvoke                   = null;
             llmModelLabel               = () => 'current';
+            llmCapabilityProvider                                    = null;
+            capabilityListeners = new Set                                        ();
+            capabilityRevision = 0;
+            capabilityCause                    ;
             rerankFetch                          ;
             defaultWriteScope                                   = 'session';
             projectScope                         ;
@@ -2108,6 +2113,7 @@ export class LocalMemoryService                             {
         catch (error) {
             console.warn(`[dsh-memory-local] 无法写入注入设置 ${this.settingsPath}: ${error instanceof Error ? error.message : String(error)}`);
         }
+        this.refreshCapabilities('settings:inject');
         return this.injectSettings();
     }
             loadInjectSettings(fromConfig         , hooksFromConfig          )                 {
@@ -2418,8 +2424,10 @@ export class LocalMemoryService                             {
             console.warn('[dsh-memory-local] embed server: 启动超时,检索继续走词法降级');
         return state;
     }
-    startEmbedServerManually()                            {
-        return this.ensureEmbedServer(25000);
+    async startEmbedServerManually()                            {
+        const state = await this.ensureEmbedServer(25000);
+        this.refreshCapabilities('vector:start');
+        return state;
     }
     stopEmbedServerManually()   
                          
@@ -2430,7 +2438,9 @@ export class LocalMemoryService                             {
             return { stopped: false, reason: 'NOT_RUNNING' };
         if (!mgr.isOwned)
             return { stopped: false, reason: 'EXTERNAL_INSTANCE' };
-        return { stopped: mgr.stop(), reason: mgr.isOwned ? 'NOT_RUNNING' : 'STOPPED' };
+        const result = { stopped: mgr.stop(), reason: mgr.isOwned ? 'NOT_RUNNING' : 'STOPPED' }         ;
+        this.refreshCapabilities('vector:stop');
+        return result;
     }
     async embedServerStatus()           
                          
@@ -2842,6 +2852,7 @@ export class LocalMemoryService                             {
             ...(override.custom !== undefined ? { customModel: override.custom } : {}),
             ...(override.flavor !== undefined ? { flavor: override.flavor } : {}),
         });
+        this.refreshCapabilities('vector:model');
         return cfg.flavor;
     }
             bootstrapVectorBackend()       {
@@ -3508,6 +3519,70 @@ export class LocalMemoryService                             {
     }
     setProjectScope(scope             )       {
         this.projectScope = scope;
+    }
+    setLlmCapabilityProvider(provider                                   )       {
+        this.llmCapabilityProvider = provider;
+        this.refreshCapabilities('llm-route');
+    }
+    subscribeCapabilities(listener                                        )             {
+        this.capabilityListeners.add(listener);
+        return () => { this.capabilityListeners.delete(listener); };
+    }
+    capabilities()                     {
+        const diagnostics = this.retrievalDiagnostics();
+        const inject = this.injectSettings();
+        const features                                         = {
+            rerank: { enabled: this.cfg.llm.enabled, requires: 'llm' },
+            extract: { enabled: inject.extract.enabled, requires: 'llm' },
+            selfTune: { enabled: inject.selfTune.enabled, requires: 'llm' },
+            replay: { enabled: inject.replay.enabled, requires: 'llm' },
+            induction: { enabled: inject.induction.enabled, requires: 'llm' },
+        };
+        return resolveCapabilitySnapshot({
+            vector: {
+                enabled: diagnostics.vectorEnabled,
+                configured: diagnostics.vectorConfigured,
+                healthy: diagnostics.vectorHealthy,
+                warming: diagnostics.warming,
+                model: this.cfg.vector.model,
+                dims: this.cfg.vector.dims,
+            },
+            llm: this.readLlmCapability(),
+            features,
+        }, {
+            revision: this.capabilityRevision,
+            ...(this.capabilityCause !== undefined ? { cause: this.capabilityCause } : {}),
+        });
+    }
+    refreshCapabilities(reason         )                     {
+        this.capabilityRevision += 1;
+        if (reason !== undefined)
+            this.capabilityCause = reason;
+        const snapshot = this.capabilities();
+        for (const listener of [...this.capabilityListeners]) {
+            try {
+                listener(snapshot);
+            }
+            catch (error) {
+                noteError('source/memory-local/src/index.ts:capability-listener', error);
+            }
+        }
+        return snapshot;
+    }
+            readLlmCapability()                     {
+        if (this.llmCapabilityProvider === null)
+            return { available: false, reason: 'llm-unavailable', source: 'none' };
+        try {
+            const llm = this.llmCapabilityProvider();
+            return {
+                ...llm,
+                ...(llm.available ? {} : { reason: llm.reason ?? 'llm-unavailable' }),
+            };
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:capability-llm', error);
+            return { available: false, reason: 'llm-probe-failed', source: 'none' };
+        }
     }
             get defaultProjectScope()              {
         return (this.projectScope ?? `project:${process.cwd()}`)               ;
