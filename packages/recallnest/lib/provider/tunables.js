@@ -85,7 +85,7 @@ const routeDenied                       = {
     aiDenyReason: '模型路由属于人工选择，不参与自动调参',
 };
 
-export const INJECT_TUNABLE_SPECS                         = [
+const INJECT_TUNABLE_SPECS                         = [
     { path: 'llm.mode', scope: 'inject', kind: 'enum', label: 'LLM 路由模式', group: 'LLM 模型选择', values: ['current', 'selected'], ...routeDenied, aiTunable: false },
     injectBoolean('recall.enabled', '启用记忆召回', '召回'),
     injectNumber('recall.topK', '每次召回条数', '召回', 1, 20, { integer: true }),

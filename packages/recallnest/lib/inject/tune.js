@@ -1,70 +1,59 @@
 import { readLlmText } from './llm-output.js';
-import { INJECT_TUNABLE_SPECS } from '../provider/kernel.js';
-                                
-                
-                
-                      
-                        
- 
-export const TUNE_SPEC                                          = Object.fromEntries(
-    INJECT_TUNABLE_SPECS
-        .filter((spec) => spec.kind === 'number' && spec.aiTunable && spec.min !== undefined && spec.max !== undefined)
-        .map((spec) => [spec.path, {
-            min: spec.min ,
-            max: spec.max ,
-            ...(spec.integer === true ? { integer: true } : {}),
-            ...(spec.label !== '' ? { reasonHint: spec.label } : {}),
-        }]),
-)                                 ;
-export const TUNE_SYSTEM_PROMPT = [
-    '你是记忆系统的自动调参器。根据当前设置、健康报告、审计统计与候选积压，提出少量参数调整。',
-    '目标：提高相关记忆的命中与质量、减少注入噪音、控制 token 成本与抽取调用。',
-    '只允许调整下面列出的设置路径与范围；数值必须是数字；不要修改未列出的路径。',
-    '只输出一个 JSON 对象，不要输出解释或其它文字：',
-    '{"changes":[{"path":"recall.topK","value":7,"reason":"为什么这么调"}],"summary":"一句话总结"}',
-    '没有充分依据时输出 {"changes":[],"summary":"...","no_change":true}；每次最多给出指定数量的调整。',
-].join('\n');
+import { TUNE_REGISTRY, getTunableSpec, validateTunableValue,                   } from '../provider/kernel.js';
                              
                  
-                 
-               
+                       
+                     
                    
+                             
  
                              
                 
-                                                   
                           
                     
                      
  
+                                   
+                 
+                    
+ 
+export function tuneDue(lastAt        , intervalHours        , now        )          {
+    if (!Number.isFinite(lastAt) || lastAt <= 0)
+        return true;
+    return now - lastAt >= Math.max(1, intervalHours) * 3600000;
+}
+export const TUNE_SYSTEM_PROMPT = [
+    '你是记忆系统的自动调参器。根据当前设置、健康报告、审计统计与候选积压，提出少量参数调整。',
+    '目标：提高相关记忆的命中与质量、减少注入噪音、控制 token 成本与抽取调用。',
+    '只允许调整下面列出的设置路径与范围；数值必须是数字，布尔必须是 true/false，枚举必须是列出的值；不要修改未列出的路径。',
+    '只输出一个 JSON 对象，不要输出解释或其它文字：',
+    '{"changes":[{"path":"recall.topK","value":7,"reason":"为什么这么调"},{"path":"replay.enabled","value":true,"reason":"为什么开"}],"summary":"一句话总结"}',
+    '没有充分依据时输出 {"changes":[],"summary":"...","no_change":true}；每次最多给出指定数量的调整。',
+].join('\n');
 export function buildTunePrompt(input   
                        
+                                         
+                                    
                            )         {
-    const fields = Object.entries(TUNE_SPEC).map(([path, spec]) => `- ${path}: ${spec.min}..${spec.max}${spec.integer ? '（整数）' : ''} — ${spec.reasonHint ?? ''}`).join('\n');
+    const fields = TUNE_REGISTRY
+        .filter((spec) => spec.aiTunable)
+        .map((spec) => {
+            const requirement = spec.requires !== undefined
+                ? `（需要 ${spec.requires === 'llm' ? 'LLM' : '向量'} 可用）`
+                : '';
+            if (spec.kind === 'number')
+                return `- ${spec.path}: ${spec.min}..${spec.max}${spec.integer ? '（整数）' : ''} — ${spec.label}${requirement}`;
+            if (spec.kind === 'boolean')
+                return `- ${spec.path}: true|false — ${spec.label}${requirement}`;
+            return `- ${spec.path}: ${(spec.values ?? []).join('|')} — ${spec.label}${requirement}`;
+        }).join('\n');
     return [
         `允许调整的路径与范围：\n${fields}`,
         `本次最多调整 ${input.maxChanges} 项。`,
         `当前状态（JSON）：\n${JSON.stringify(input, null, 2)}`,
     ].join('\n\n');
 }
-function readNumber(settings                         , path        )                     {
-    const [section, key] = path.split('.');
-    const parent = settings[section];
-    if (parent === null || typeof parent !== 'object')
-        return undefined;
-    const value = (parent                           )[key];
-    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-export function clampTuneValue(path        , value        )                     {
-    const spec = TUNE_SPEC[path];
-    if (spec === undefined || !Number.isFinite(value))
-        return undefined;
-    const clamped = Math.min(spec.max, Math.max(spec.min, value));
-    if (spec.integer === true)
-        return Math.round(clamped);
-    return Math.round(clamped * 100) / 100;
-}
-export function buildTunePatch(settings                         , raw        , maxChanges        )             {
+function parseObject(raw        )                                      {
     const text = String(raw ?? '').trim();
     let body = text;
     const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
@@ -82,14 +71,23 @@ export function buildTunePatch(settings                         , raw        , m
         parsed = JSON.parse(body);
     }
     catch {
-        return { ok: false, patch: {}, changes: [], summary: '', rejected: 0 };
+        return undefined;
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
-        return { ok: false, patch: {}, changes: [], summary: '', rejected: 0 };
-    const obj = parsed                           ;
+        return undefined;
+    return parsed                           ;
+}
+export function buildTunePatch(
+    values                              ,
+    raw        ,
+    maxChanges        ,
+    availability                   ,
+)             {
+    const obj = parseObject(raw);
+    if (obj === undefined)
+        return { ok: false, changes: [], summary: '', rejected: 0 };
     const summary = typeof obj.summary === 'string' ? obj.summary.trim().slice(0, 400) : '';
     const limit = Math.max(1, Math.min(10, Math.floor(Number.isFinite(maxChanges) ? maxChanges : 5)));
-    const patch                                          = {};
     const changes               = [];
     const seen = new Set        ();
     let rejected = 0;
@@ -99,17 +97,19 @@ export function buildTunePatch(settings                         , raw        , m
             continue;
         const entry = item                           ;
         const path = typeof entry.path === 'string' ? entry.path.trim() : '';
-        if (!(path in TUNE_SPEC) || seen.has(path)) {
+        const spec = getTunableSpec(path);
+        if (spec === undefined || !spec.aiTunable || seen.has(path)) {
             rejected += 1;
             continue;
         }
-        if (typeof entry.value !== 'number' || !Number.isFinite(entry.value)) {
+        if ((spec.requires === 'llm' && availability?.llm === false)
+            || (spec.requires === 'vector' && availability?.vector === false)) {
             rejected += 1;
             continue;
         }
-        const to = clampTuneValue(path, entry.value);
-        const from = readNumber(settings, path);
-        if (to === undefined || from === undefined || to === from) {
+        const to = validateTunableValue(spec, entry.value);
+        const from = values[path];
+        if (to === undefined || from === undefined || from === to) {
             rejected += 1;
             continue;
         }
@@ -118,38 +118,51 @@ export function buildTunePatch(settings                         , raw        , m
             continue;
         }
         seen.add(path);
-        const [section, key] = path.split('.');
-        if (section === undefined || key === undefined)
-            continue;
-        const currentSection = patch[section] ?? {};
-        currentSection[key] = to;
-        patch[section] = currentSection;
         const reason = typeof entry.reason === 'string' ? entry.reason.trim().slice(0, 200) : '';
-        changes.push({ path, from, to, reason });
+        changes.push({ path, from, to, reason, scope: spec.scope });
     }
-    return { ok: true, patch, changes, summary, rejected };
+    return { ok: true, changes, summary, rejected };
 }
-export function inverseTunePatch(changes                       )                                          {
-    const patch                                          = {};
+export function rollbackTuneChanges(
+    memory   
+                                                  
+                                                         
+                        
+          
+     ,
+    changes                       ,
+)   
+                    
+                    
+  {
+    const current = (memory.tunableValues?.() ?? {})                           ;
+    let applied = 0;
+    let skipped = 0;
     for (const change of changes) {
-        const to = clampTuneValue(change.path, change.from);
-        if (to === undefined)
+        if (current[change.path] !== change.to) {
+            skipped += 1;
             continue;
-        const [section, key] = change.path.split('.');
-        if (section === undefined || key === undefined)
-            continue;
-        const current = patch[section] ?? {};
-        current[key] = to;
-        patch[section] = current;
+        }
+        try {
+            const result = memory.setTunableValue?.(change.path, change.from);
+            if (result !== undefined && result.ok === true)
+                applied += 1;
+            else
+                skipped += 1;
+        }
+        catch {
+            skipped += 1;
+        }
     }
-    return patch;
+    return { applied, skipped };
 }
                               
           
                            
       
-                                      
+                                         
                                    
+                                    
                               
                           
                        
@@ -196,15 +209,23 @@ export async function runTune(deps             )                          {
             provider,
             model,
             system: TUNE_SYSTEM_PROMPT,
-            messages: [{ role: 'user', content: [{ type: 'text', text: buildTunePrompt({ ...deps.input, maxChanges: deps.cfg.maxChanges }) }] }],
-            maxTokens: 1000,
+            messages: [{
+                    role: 'user',
+                    content: [{ type: 'text', text: buildTunePrompt({
+                                ...deps.input,
+                                values: deps.values,
+                                maxChanges: deps.cfg.maxChanges,
+                                ...(deps.availability !== undefined ? { availability: deps.availability } : {}),
+                            }) }],
+                }],
+            maxTokens: 1200,
         });
         if (!llm.ok) {
             const reasonCode = llm.reasonCode === 'timeout' ? 'timeout'
                 : llm.reasonCode === 'output_too_large' ? 'output_too_large' : 'tune_failed';
             return { status: 'failed', reasonCode, provider, model };
         }
-        const result = buildTunePatch(deps.settings, llm.text, deps.cfg.maxChanges);
+        const result = buildTunePatch(deps.values, llm.text, deps.cfg.maxChanges, deps.availability);
         if (!result.ok)
             return { status: 'failed', reasonCode: 'bad_output', provider, model };
         if (result.changes.length === 0)

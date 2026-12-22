@@ -1,7 +1,7 @@
 export { noteError } from './errors.ts';
 export { canonicalWorkspacePath, defaultScopeDescription, isAbsoluteWorkspacePath, normalizeScopeInput, resolveCurrentScopes, resolveScopeRef, scopeDisplayName, sessionShortId, type ScopeKey } from './scope.ts';
 export { normalizeInjectSettings, type DigestSettings, type InjectSettings, type ProceduresSettings, type RulesSettings } from './inject-settings.ts';
-export { INJECT_TUNABLE_SPECS } from './tunables.ts';
+export { TUNE_REGISTRY, getTunableSpec, validateTunableValue, type TunableValue } from './tunables.ts';
 export { resolveLlmRoute } from './llm-route.ts';
 export { estimateTokens } from './rerank.ts';
 export { redactSecrets } from './secrets.ts';

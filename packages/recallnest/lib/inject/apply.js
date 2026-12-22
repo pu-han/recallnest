@@ -1,4 +1,4 @@
-import { canonicalWorkspacePath, evaluateTuningOutcome, normalizeInjectSettings, noteError, resolveLlmRoute,                     } from '../provider/kernel.js';
+import { canonicalWorkspacePath, evaluateTuningOutcome, normalizeInjectSettings, noteError, resolveLlmRoute,                                        } from '../provider/kernel.js';
                                                    
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
                                                
@@ -32,7 +32,7 @@ import { createSessionStateStore } from './session-state-store.js';
 import { InjectAuditStore, auditBudget, hashAuditText, sanitizeAuditTags, sanitizeAuditText,                                                     } from './audit.js';
 import { BehaviorSignalStore, assistantVisibleText, commandText, detectPhase, failureSignal, goalText, highRiskSignal, memoryGetRequestsContent, memoryGetResultIds, memorySaveResultIds, textTagSignal, todoText, toolCallDescription, toolResultFailure, visibleTextContent,                      } from './signals.js';
 import { runExtraction,                           } from './extract.js';
-import { inverseTunePatch, runTune } from './tune.js';
+import { rollbackTuneChanges, runTune, tuneDue,                 } from './tune.js';
 import { runReplay } from './replay.js';
 import { runInduction } from './induction.js';
                                      
@@ -60,6 +60,19 @@ import { runInduction } from './induction.js';
                                       
                                                               
                                                                         
+                                              
+                                                     
+                    
+                        
+      
+                      
+               
+                                
+          
+                  
+                                
+          
+      
                                                      
                                              
                                             
@@ -1004,19 +1017,14 @@ export function apply(ctx         , config                     = {}) {
                
                      ;
         const memory = ctx.get('memory')                                ;
-        if (typeof llm?.stream !== 'function' || typeof memory?.updateInjectSettings !== 'function')
+        if (typeof llm?.stream !== 'function' || typeof memory?.setTunableValue !== 'function' || typeof memory?.tunableValues !== 'function')
             return;
         const now = Date.now();
         let savedTune   
                             
                        
                                   
-                                
-                                 
-                                 
-                               
-                                   
-                   
+                                      
                             
                                          
                                           
@@ -1049,9 +1057,9 @@ export function apply(ctx         , config                     = {}) {
                 { ...(currentHealth.score !== undefined ? { healthScore: currentHealth.score } : {}), ...(currentHealth.conflictRate !== undefined ? { conflictRate: currentHealth.conflictRate } : {}) },
             );
             if (outcome.rollback) {
-                try { memory.updateInjectSettings?.(inverseTunePatch(pending.changes)); } catch (error) { noteError("source/memory-inject/src/apply.ts:tune", error); }
+                const rolledBack = rollbackTuneChanges(memory, pending.changes);
                 recordAudit({ kind: 'evaluation', channel: 'tune', stage: 'tune', outcome: 'success', reasonCode: 'rolled_back', sessionId });
-                try { memory.recordPanelAction?.('ai-tune-rollback', { reasons: outcome.reasons, changes: pending.changes }); } catch (error) { noteError("source/memory-inject/src/apply.ts:tune", error); }
+                try { memory.recordPanelAction?.('ai-tune-rollback', { reasons: outcome.reasons, changes: pending.changes, ...rolledBack }); } catch (error) { noteError("source/memory-inject/src/apply.ts:tune", error); }
             }
             else {
                 recordAudit({ kind: 'evaluation', channel: 'tune', stage: 'tune', outcome: 'success', reasonCode: 'validated', sessionId });
@@ -1061,7 +1069,7 @@ export function apply(ctx         , config                     = {}) {
             try { memory.writeRuntimeState?.('selfTune', savedTune); } catch (error) { noteError("source/memory-inject/src/apply.ts:tune", error); }
         }
         const persistedLastAt = typeof savedTune.lastAt === 'number' ? savedTune.lastAt : 0;
-        if (Math.max(lastTuneAt, persistedLastAt) > 0 && now - Math.max(lastTuneAt, persistedLastAt) < cfg.intervalHours * 3600000)
+        if (!tuneDue(Math.max(lastTuneAt, persistedLastAt), cfg.intervalHours, now))
             return;
         lastTuneAt = now;
         try { memory.writeRuntimeState?.('selfTune', { ...savedTune, lastAt: now }); } catch (error) { noteError("source/memory-inject/src/apply.ts:tune", error); }
@@ -1074,7 +1082,16 @@ export function apply(ctx         , config                     = {}) {
                 catch { /* 审计失败不影响调参 */ }
             };
             try {
-                const settings = settingsOf()                                      ;
+                const values = (memory.tunableValues?.() ?? {})                                ;
+                let availability = { llm: false, vector: false };
+                try {
+                    const snapshot = memory.capabilities?.();
+                    availability = {
+                        llm: snapshot?.llm?.available === true,
+                        vector: snapshot?.vector?.available === true,
+                    };
+                }
+                catch { /* 能力快照不可用时按不可用处理 */ }
                 let health                                     ;
                 try {
                     const report = memory.healthReport?.()                                       ;
@@ -1113,17 +1130,7 @@ export function apply(ctx         , config                     = {}) {
                 }
                 catch { /* ignore */ }
                 const input = {
-                    current: {
-                        recall: settings.recall,
-                        digest: settings.digest,
-                        impression: settings.impression,
-                        procedures: settings.procedures,
-                        rules: settings.rules,
-                        autoRecall: settings.autoRecall,
-                        extract: settings.extract,
-                        state: settings.state,
-                        graph: settings.graph,
-                    },
+                    current: values,
                     health,
                     pendingCandidates,
                     audit: { stats: audit.stats(), channelOutcomes, skipReasons },
@@ -1139,8 +1146,9 @@ export function apply(ctx         , config                     = {}) {
                 };
                 const tuneOutcome = await runTune({
                     cfg: { maxChanges: cfg.maxChanges },
-                    settings,
+                    values,
                     input,
+                    availability,
                     defaultSelection: () => currentModelFor(sessionId),
                     stream: guardedLlmStream,
                 });
@@ -1158,9 +1166,28 @@ export function apply(ctx         , config                     = {}) {
                     auditTune('success', 'no_change');
                     return;
                 }
-                memory.updateInjectSettings(result.patch);
+                const applied               = [];
+                for (const change of result.changes) {
+                    let appliedResult   
+                                    
+                                        
+                                 ;
+                    try {
+                        appliedResult = memory.setTunableValue?.(change.path, change.to);
+                    }
+                    catch (error) {
+                        noteError("source/memory-inject/src/apply.ts:tune-apply", error);
+                    }
+                    if (appliedResult === undefined || appliedResult.ok !== true) {
+                        rollbackTuneChanges(memory, applied);
+                        auditTune('failed', 'apply_failed');
+                        return;
+                    }
+                    const actual = appliedResult.value !== undefined ? appliedResult.value : change.to;
+                    applied.push({ ...change, to: actual                 });
+                }
                 try {
-                    memory.recordPanelAction?.('ai-tune', { changes: result.changes, summary: result.summary, rejected: result.rejected });
+                    memory.recordPanelAction?.('ai-tune', { changes: applied, summary: result.summary, rejected: result.rejected });
                 }
                 catch (error) { noteError("source/memory-inject/src/apply.ts:tune", error); }
                 try {
@@ -1168,7 +1195,7 @@ export function apply(ctx         , config                     = {}) {
                         lastAt: now,
                         pending: {
                             appliedAt: now,
-                            changes: result.changes,
+                            changes: applied,
                             ...(typeof health?.score === 'number' ? { baseline: { healthScore: health.score } } : {}),
                         },
                     });
