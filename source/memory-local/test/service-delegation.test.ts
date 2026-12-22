@@ -232,6 +232,57 @@ test('CordisMemoryService: 指定模型不在宿主目录时能力快照降级�
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('CordisMemoryService: 指定模型不可用时重排不调用宿主 LLM', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-delegation-rerank-guard-'));
+    let streamCalls = 0;
+    const ctx = {
+        effect() { },
+        on() { },
+        inject() { },
+        get(name: string) {
+            if (name === 'llm') {
+                return {
+                    stream: async function* () {
+                        streamCalls += 1;
+                        yield { type: 'text-delta', textDelta: '[]' };
+                    },
+                    listProviders: () => [{ id: 'host', name: 'Host' }, { id: 'third', name: 'Third' }],
+                    listModels: async (provider: string) => provider === 'host' ? [{ id: 'm1', name: 'M1' }] : [],
+                };
+            }
+            if (name === 'agents')
+                return { currentInitiator: () => ({ model: { current: () => ({ provider: 'host', model: 'm1' }) } }) };
+            if (name === 'agentDefaultModel')
+                return { currentSelection: () => ({ provider: 'host', model: 'm1' }) };
+            return undefined;
+        },
+    };
+    const svc = new CordisMemoryService(ctx as never, {
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: {
+            vector: { enabled: false, autoBootstrap: 'off' },
+            dualProcess: { enabled: false },
+            llm: { enabled: true },
+        },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    try {
+        await svc.save({ scope: 'global', kind: 'fact', content: 'alpha beta one' });
+        await svc.save({ scope: 'global', kind: 'fact', content: 'alpha beta two' });
+        await svc.search({ text: 'alpha', scopes: ['global'], topK: 5 });
+        assert.ok(streamCalls > 0, '当前模型可用时重排会访问宿主 LLM');
+        svc.updateInjectSettings({ llm: { mode: 'selected', provider: 'third', model: 'missing' } });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const before = streamCalls;
+        await svc.search({ text: 'beta', scopes: ['global'], topK: 5 });
+        assert.equal(streamCalls, before, '指定模型不可用时不得调用宿主 LLM');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 test('契约：工具 / 面板调用的服务方法必须在包装层显式转发', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');

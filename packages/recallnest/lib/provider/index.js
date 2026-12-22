@@ -33,7 +33,7 @@ import { activationFieldSelect,                                                }
 import { AssociationStore } from './cognitive/association-store.js';
 import { calibrationReport,                                                  } from './cognitive/metacognition.js';
 import { buildEventGraph, queryEventTimeline,                                      } from './cognitive/event-graph.js';
-import { resolveCapabilitySnapshot,                                                                               } from './capability.js';
+import { MEMORY_FEATURE_SPECS, resolveCapabilitySnapshot,                                                                               } from './capability.js';
 import { ChangeCoalescer } from './change-coalescer.js';
 import { LlmCircuitBreaker } from './llm-circuit.js';
 import { EntityIndex } from './retrieval/entity-index.js';
@@ -3563,13 +3563,19 @@ export class LocalMemoryService                             {
     capabilities()                     {
         const diagnostics = this.retrievalDiagnostics();
         const inject = this.injectSettings();
-        const features                                         = {
-            rerank: { enabled: this.cfg.llm.enabled, requires: 'llm' },
-            extract: { enabled: inject.extract.enabled, requires: 'llm' },
-            selfTune: { enabled: inject.selfTune.enabled, requires: 'llm' },
-            replay: { enabled: inject.replay.enabled, requires: 'llm' },
-            induction: { enabled: inject.induction.enabled, requires: 'llm' },
+        const enabled                          = {
+            vectorSearch: this.cfg.vector.enabled,
+            dualProcess: this.cfg.dualProcess.enabled,
+            graphExpansion: this.cfg.graphExpansion.enabled && inject.graph.enabled,
+            rerank: this.cfg.llm.enabled,
+            extract: inject.extract.enabled,
+            selfTune: inject.selfTune.enabled,
+            replay: inject.replay.enabled,
+            induction: inject.induction.enabled,
         };
+        const features                                         = Object.fromEntries(
+            MEMORY_FEATURE_SPECS.map((spec) => [spec.id, { enabled: enabled[spec.id] === true, requires: spec.requires }]),
+        );
         return resolveCapabilitySnapshot({
             vector: {
                 enabled: diagnostics.vectorEnabled,

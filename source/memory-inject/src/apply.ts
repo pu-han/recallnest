@@ -8,6 +8,7 @@ import { renderDigest, type DigestStats } from './digest.ts';
 import { renderProcedureIndex } from './procedures.ts';
 import { renderRules, type RulesRender } from './rules.ts';
 import { RulesDeltaInjector } from './rules-delta.ts';
+import { createGuardedLlmStream } from './llm-stream.ts';
 import { MEMORY_TRUST_TEXT, POLICY_TEXT } from './policy.ts';
 import { InjectionState } from './state.ts';
 class CappedMap<K, V> extends Map<K, V> {
@@ -229,29 +230,12 @@ export function apply(ctx: Context, config: MemoryInjectConfig = {}) {
         provider: string;
         model: string;
     } | undefined => resolveLlmRoute(settingsOf().llm, () => hostModelFor(sessionId));
-    const guardedLlmStream = (options: {
-        provider: string;
-        model: string;
-        [key: string]: unknown;
-    }): AsyncIterable<any> => (async function* () {
-        const memory = ctx.get('memory') as MemoryWithInject | undefined;
-        if (memory?.llmCallAllowed !== undefined && !memory.llmCallAllowed(options.provider, options.model))
-            throw new Error('llm_circuit_open');
-        const llmService = ctx.get('llm') as {
-            stream?: (opts: unknown) => AsyncIterable<unknown>;
-        } | undefined;
-        if (typeof llmService?.stream !== 'function')
-            throw new Error('llm_unavailable');
-        try {
-            for await (const chunk of llmService.stream(options))
-                yield chunk;
-            memory?.noteLlmOutcome?.(options.provider, options.model, true);
-        }
-        catch (error) {
-            memory?.noteLlmOutcome?.(options.provider, options.model, false);
-            throw error;
-        }
-    })();
+    const guardedLlmStream = createGuardedLlmStream(
+        () => ctx.get('memory') as MemoryWithInject | undefined,
+        () => ctx.get('llm') as {
+            stream?: (options: { provider: string; model: string; [key: string]: unknown }) => AsyncIterable<unknown>;
+        } | undefined,
+    );
     const recallCfg = (): InjectConfig => {
         const settings = settingsOf().recall;
         return { enabled: enabled && settings.enabled, topK: settings.topK, tokenBudget: settings.tokenBudget };

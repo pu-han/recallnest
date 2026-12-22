@@ -8,6 +8,7 @@ import { renderDigest,                  } from './digest.js';
 import { renderProcedureIndex } from './procedures.js';
 import { renderRules,                  } from './rules.js';
 import { RulesDeltaInjector } from './rules-delta.js';
+import { createGuardedLlmStream } from './llm-stream.js';
 import { MEMORY_TRUST_TEXT, POLICY_TEXT } from './policy.js';
 import { InjectionState } from './state.js';
 class CappedMap       extends Map       {
@@ -229,29 +230,12 @@ export function apply(ctx         , config                     = {}) {
                          
                       
                 ) => resolveLlmRoute(settingsOf().llm, () => hostModelFor(sessionId));
-    const guardedLlmStream = (options   
-                         
-                      
-                               
-     )                     => (async function* () {
-        const memory = ctx.get('memory')                                ;
-        if (memory?.llmCallAllowed !== undefined && !memory.llmCallAllowed(options.provider, options.model))
-            throw new Error('llm_circuit_open');
-        const llmService = ctx.get('llm')     
-                                                               
-                     ;
-        if (typeof llmService?.stream !== 'function')
-            throw new Error('llm_unavailable');
-        try {
-            for await (const chunk of llmService.stream(options))
-                yield chunk;
-            memory?.noteLlmOutcome?.(options.provider, options.model, true);
-        }
-        catch (error) {
-            memory?.noteLlmOutcome?.(options.provider, options.model, false);
-            throw error;
-        }
-    })();
+    const guardedLlmStream = createGuardedLlmStream(
+        () => ctx.get('memory')                                ,
+        () => ctx.get('llm')     
+                                                                                                                      
+                     ,
+    );
     const recallCfg = ()               => {
         const settings = settingsOf().recall;
         return { enabled: enabled && settings.enabled, topK: settings.topK, tokenBudget: settings.tokenBudget };

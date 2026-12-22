@@ -393,13 +393,13 @@ export class CordisMemoryService extends Service {
             }
             if (selection.source === 'selected') {
                 const key = `${selection.provider}\u0000${selection.model}`;
-                if (this.llmModelCheck.key === key && this.llmModelCheck.state === 'unavailable') {
+                if (this.llmModelCheck.key === key && (this.llmModelCheck.state === 'unavailable' || this.llmModelCheck.state === 'checking')) {
                     return {
                         available: false,
                         provider: selection.provider,
                         model: selection.model,
                         source: 'selected',
-                        reason: 'model-unavailable',
+                        reason: this.llmModelCheck.state === 'checking' ? 'model-checking' : 'model-unavailable',
                     };
                 }
             }
@@ -420,7 +420,7 @@ export class CordisMemoryService extends Service {
             const selection = resolveMemorySelection();
             if (selection === undefined)
                 return '';
-            if (!this.impl.llmCallAllowed(selection.provider, selection.model))
+            if (!this.llmCallAllowed(selection.provider, selection.model))
                 return '';
             try {
                 const chunks: string[] = [];
@@ -477,6 +477,9 @@ export class CordisMemoryService extends Service {
         return this.impl.probeCapabilities(force);
     }
     llmCallAllowed(provider: string, model: string): ReturnType<LocalMemoryService['llmCallAllowed']> {
+        if (this.llmModelCheck.key === `${provider}\u0000${model}`
+            && (this.llmModelCheck.state === 'unavailable' || this.llmModelCheck.state === 'checking'))
+            return false;
         return this.impl.llmCallAllowed(provider, model);
     }
     noteLlmOutcome(provider: string, model: string, ok: boolean): ReturnType<LocalMemoryService['noteLlmOutcome']> {

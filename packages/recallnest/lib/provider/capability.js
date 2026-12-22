@@ -25,6 +25,23 @@
                                     
  
 
+                                        
+               
+                  
+                                    
+ 
+
+export const MEMORY_FEATURE_SPECS                                   = [
+    { id: 'vectorSearch', label: '向量检索', requires: 'vector' },
+    { id: 'dualProcess', label: '双过程快路径', requires: 'vector' },
+    { id: 'graphExpansion', label: '图扩展', requires: 'core' },
+    { id: 'rerank', label: 'LLM 重排', requires: 'llm' },
+    { id: 'extract', label: 'LLM 自动抽取', requires: 'llm' },
+    { id: 'selfTune', label: 'LLM 自动调参', requires: 'llm' },
+    { id: 'replay', label: 'LLM 回放巩固', requires: 'llm' },
+    { id: 'induction', label: 'LLM 归纳', requires: 'llm' },
+];
+
                                    
                                   
                              

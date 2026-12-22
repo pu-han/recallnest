@@ -68,6 +68,9 @@ test('能力服务：配置/LLM 变化递增 revision、通知订阅者并驱动
     try {
         const initial = svc.capabilities();
         assert.equal(initial.mode, 'minimal');
+        assert.equal(initial.features.vectorSearch?.enabled, false);
+        assert.equal(initial.features.dualProcess?.available, false);
+        assert.equal(initial.features.graphExpansion?.available, true);
         const seen: string[] = [];
         const unsubscribe = svc.subscribeCapabilities((snapshot) => { seen.push(snapshot.mode); });
         svc.setLlmCapabilityProvider(() => ({ available: true, provider: 'host', model: 'm1', source: 'current' }));
@@ -98,6 +101,8 @@ test('能力服务：配置/LLM 变化递增 revision、通知订阅者并驱动
         const full = svc.capabilities();
         assert.equal(full.mode, 'full');
         assert.equal(full.vector.available, true);
+        assert.equal(full.features.vectorSearch?.available, true);
+        assert.equal(full.features.dualProcess?.available, true);
         assert.ok(full.revision > llmOnly.revision);
 
         svc.setLlmCapabilityProvider(() => ({ available: false, reason: 'no-model', source: 'none' }));
@@ -109,6 +114,37 @@ test('能力服务：配置/LLM 变化递增 revision、通知订阅者并驱动
         const count = seen.length;
         svc.updateInjectSettings({ extract: { enabled: false } });
         assert.equal(seen.length, count, '取消订阅后不应再收到通知');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+test('底线模式：向量关闭时检索不调用嵌入，仍返回词法结果', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-capability-minimal-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' }, dualProcess: { enabled: false } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    let embedCalls = 0;
+    svc.embed = {
+        kind: 'local',
+        isLocalServer: true,
+        identity: { model: 'bge-m3', dims: 1024 },
+        isHealthy: true,
+        embed: async () => { embedCalls += 1; return null; },
+        healthCheck: async () => true,
+        markUp() { },
+        markDown() { },
+    } as never;
+    try {
+        await svc.save({ scope: 'global', kind: 'fact', content: 'alpha lexical fallback' });
+        const hits = await svc.search({ text: 'alpha', scopes: ['global'], topK: 5 });
+        assert.equal(hits.length, 1);
+        assert.equal(embedCalls, 0, '向量关闭时绝不能调用嵌入');
+        assert.equal(svc.capabilities().mode, 'minimal');
     }
     finally {
         svc.flushSync();
