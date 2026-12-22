@@ -30,9 +30,15 @@ jobs:
           node --version
           uname -a
 
+      - name: 缓存 bge-m3 模型
+        uses: actions/cache@v4
+        with:
+          path: .ci-vector/models
+          key: recallnest-bge-m3-q4_k_m-6d39681b26c61279ac1f82db35a04a05009e94c415b51c858ff571489a82fc06
+
       # 验收链：全量测试 → 单包构建（产物与源码不同步是本项目最容易犯的错）
       # → 面板 API 冒烟（临时记忆库）→ 向量后端实测 → 真实向量检索基线 → 双过程 A/B 门禁。
-      # CI 上没有本机 llama-server，向量相关步骤自动 SKIP（不是失败）。
+      # 本 job 会启动固定 llama.cpp 镜像和固定 bge-m3 模型，向量相关检查会真实执行。
       - name: 安装校验依赖（check:dead 需要 TypeScript）
         run: npm install --no-audit --no-fund --ignore-scripts
 
@@ -51,7 +57,62 @@ jobs:
       - name: 发布链路检查（release:check）
         run: npm run release:check
 
+      - name: 启动真实向量服务（固定镜像与固定模型）
+        env:
+          LLAMA_CPP_IMAGE: ghcr.io/ggml-org/llama.cpp@sha256:2819eb6e66a3748779389ee00ad9fa3b70671db6f066fa259931b732b5e72c10
+          BGE_M3_SHA256: 6d39681b26c61279ac1f82db35a04a05009e94c415b51c858ff571489a82fc06
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-vector/models
+          model=.ci-vector/models/bge-m3-Q4_K_M.gguf
+
+          if [ -f "$model" ] && ! printf '%s  %s\n' "$BGE_M3_SHA256" "$model" | sha256sum -c - >/dev/null 2>&1; then
+            rm -f "$model"
+          fi
+          if [ ! -f "$model" ]; then
+            for url in \
+              "https://hf-mirror.com/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf" \
+              "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf" \
+              "https://modelscope.cn/models/gpustack/bge-m3-GGUF/resolve/master/bge-m3-Q4_K_M.gguf"; do
+              if curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$model.tmp" "$url" \
+                && printf '%s  %s\n' "$BGE_M3_SHA256" "$model.tmp" | sha256sum -c - >/dev/null 2>&1; then
+                mv "$model.tmp" "$model"
+                break
+              fi
+              rm -f "$model.tmp"
+            done
+          fi
+          printf '%s  %s\n' "$BGE_M3_SHA256" "$model" | sha256sum -c -
+
+          docker pull "$LLAMA_CPP_IMAGE"
+          docker rm -f recallnest-embed >/dev/null 2>&1 || true
+          docker run --detach --name recallnest-embed \
+            --publish 8078:8080 \
+            --volume "$PWD/.ci-vector/models:/models:ro" \
+            "$LLAMA_CPP_IMAGE" \
+            -m /models/bge-m3-Q4_K_M.gguf \
+            --embeddings --pooling cls \
+            --host 0.0.0.0 --port 8080 \
+            -t 4 -b 2048 -ub 2048
+          for _ in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:8078/health >/dev/null 2>&1; then
+              echo "embedding service ready"
+              exit 0
+            fi
+            if ! docker ps --format '{{.Names}}' | grep -qx recallnest-embed; then
+              echo "embedding container exited"
+              docker logs recallnest-embed || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "embedding service did not become ready"
+          docker logs recallnest-embed || true
+          exit 1
+
       - name: 全功能验收（verify:all）
+        env:
+          DSH_MEMORY_VERIFY_REQUIRE_VECTOR: '1'
         run: npm run verify:all
 
       # 图增强多跳评测（纯本地、秒级）：桥接召回与无关记录设基线门禁。
@@ -93,3 +154,7 @@ jobs:
       # 检索质量门禁：合成集、无嵌入服务，几秒内完成（评测器退出码恒 0，不阻塞 CI）。
       - name: 检索评测（合成集）
         run: node tools/eval/run.mjs --mode synthetic --no-public --quiet
+
+      - name: 停止真实向量服务
+        if: always()
+        run: docker rm -f recallnest-embed >/dev/null 2>&1 || true

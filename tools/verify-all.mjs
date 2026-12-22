@@ -159,6 +159,11 @@ async function stepVector() {
     healthy = res.ok
   } catch { /* 没有在跑的服务 */ }
   if (!healthy) {
+    const required = ['1', 'true', 'yes'].includes((process.env.DSH_MEMORY_VERIFY_REQUIRE_VECTOR ?? '').trim().toLowerCase())
+    if (required) {
+      report('vector', '向量后端实测', 'FAIL', `未发现运行中的服务（${healthUrl}）；DSH_MEMORY_VERIFY_REQUIRE_VECTOR 要求真实向量服务，不允许跳过`)
+      return false
+    }
     report('vector', '向量后端实测', 'SKIP', `未发现运行中的服务（${healthUrl}）；装了 llm 后端时可用 DSH_MEMORY_VERIFY_ENDPOINT 指定`)
     return true
   }

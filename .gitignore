@@ -4,6 +4,7 @@ dist-npm/
 *.pid
 .DS_Store
 .build/
+.ci-vector/
 .verify/
 .dsh-ops/
 .dsh-probe/
