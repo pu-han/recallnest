@@ -49,6 +49,12 @@ export interface CapabilityFeatureState {
     reason?: string;
 }
 
+export interface CapabilityIssue {
+    code: string;
+    severity: 'warn' | 'error';
+    message: string;
+}
+
 export interface CapabilitySnapshot {
     schemaVersion: 1;
     revision: number;
@@ -60,6 +66,7 @@ export interface CapabilitySnapshot {
     features: Record<string, CapabilityFeatureState>;
     reasons: string[];
     cause?: string;
+    issues: CapabilityIssue[];
 }
 
 export interface CapabilityContext {
@@ -135,6 +142,19 @@ export function resolveCapabilitySnapshot(input: CapabilityInputs, context: Capa
         addReason(llm.reason ?? 'llm-unavailable');
     for (const reason of context.reasons ?? [])
         addReason(reason);
+    const issues: CapabilityIssue[] = [];
+    if (input.vector.dims !== undefined && (!Number.isFinite(input.vector.dims) || input.vector.dims <= 0))
+        issues.push({ code: 'vector-invalid-dims', severity: 'error', message: `向量维度无效：${String(input.vector.dims)}` });
+    if (input.vector.enabled && !input.vector.configured)
+        issues.push({ code: 'vector-unconfigured', severity: 'warn', message: '向量检索已开启，但后端尚未配置' });
+    if (input.vector.enabled && input.vector.configured && !input.vector.healthy)
+        issues.push({
+            code: input.vector.warming === true ? 'vector-warming' : 'vector-unavailable',
+            severity: 'warn',
+            message: input.vector.warming === true ? '向量服务正在加载模型' : '向量服务当前不可用，检索将降级',
+        });
+    if (llmEnabled && !llmAvailable)
+        issues.push({ code: 'llm-unavailable', severity: 'warn', message: `LLM 已启用但不可用：${llm.reason ?? 'llm-unavailable'}` });
     return {
         schemaVersion: 1,
         revision: context.revision ?? 0,
@@ -155,5 +175,6 @@ export function resolveCapabilitySnapshot(input: CapabilityInputs, context: Capa
         features,
         reasons,
         ...(context.cause !== undefined ? { cause: context.cause } : {}),
+        issues,
     };
 }

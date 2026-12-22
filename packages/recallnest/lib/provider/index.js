@@ -1106,7 +1106,9 @@ export class LocalMemoryService                             {
         }
         if (input.from === input.to)
             throw memoryError('LINK_SELF', '不能把一条记忆关联到它自己');
-        return this.links.add(input);
+        const result = this.links.add(input);
+        this.markCapabilityChange('links:add');
+        return result;
     }
     linksOf(id        )                        {
         return this.links.of(id);
@@ -1803,6 +1805,7 @@ export class LocalMemoryService                             {
             this.ledger.append('save', `core:${input.slot}`, 'global');
         }
         catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        this.markCapabilityChange('core:set');
         return state;
     }
     coreClear(slot          , agent          )                {
@@ -1865,6 +1868,7 @@ export class LocalMemoryService                             {
         catch (error) {
             console.warn(`[dsh-memory-local] 无法写入钩子设置 ${this.settingsPath}: ${error instanceof Error ? error.message : String(error)}`);
         }
+        this.markCapabilityChange('settings:hooks');
         return this.hookSettings();
     }
     listHooks()               {
@@ -2352,6 +2356,7 @@ export class LocalMemoryService                             {
         this.persistProviderOverride(kind);
         if (kind === 'local' && this.cfg.vector.enabled && this.cfg.vector.configured)
             this.startEmbedServer();
+        this.refreshCapabilities('vector:provider');
         return {
             ok: true,
             provider: kind,
@@ -2374,7 +2379,9 @@ export class LocalMemoryService                             {
             catch (error) { noteError("source/memory-local/src/index.ts", error); }
             this.embedServer = new EmbedServerManager(this.cfg.vector.spawn);
             await this.ensureEmbedServer(60000);
-        })().catch(() => { });
+        })().catch(() => { }).finally(() => {
+            this.refreshCapabilities('vector:service');
+        });
     }
             async applyPortFallback()                {
         const cfg = this.cfg.vector;
@@ -3137,6 +3144,7 @@ export class LocalMemoryService                             {
         this.cfg.vector.spawnConfigured = false;
         this.cfg.vector.enabled = false;
         this.embedServer = null;
+        this.refreshCapabilities('vector:uninstall');
         return { removed: true, reason: 'REMOVED', freedBytes: usage.bytes, paths: removedPaths };
     }
     wipeAllRecords()   
@@ -3185,9 +3193,11 @@ export class LocalMemoryService                             {
         };
         if (!this.embedServer) {
             this.startEmbedServer();
+            this.refreshCapabilities('vector:installed');
             return;
         }
         void this.ensureEmbedServer(60000).catch(() => { });
+        this.refreshCapabilities('vector:installed');
     }
     consolidateNow()   
                           
@@ -4045,6 +4055,7 @@ export class LocalMemoryService                             {
         const cleaned = normalized === null ? null : this.normalizeVisibilityConfig(normalized);
         const written = this.visibility.set(sessionId.trim(), cleaned);
         this.visibilityNotices.set(sessionId.trim(), { config: written, at: Date.now() });
+        this.markCapabilityChange('settings:visibility');
         return written;
     }
     workspaceKeyFor(agent         )              {
@@ -4075,6 +4086,7 @@ export class LocalMemoryService                             {
             out.push(scope);
         }
         const written = this.bindings.set(workspace, out);
+        this.markCapabilityChange('settings:bindings');
         return written.map((scope) => this.canonicalScope(scope));
     }
             normalizeVisibilityConfig(config                         )                          {

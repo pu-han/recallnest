@@ -20,6 +20,7 @@ test('能力快照：三档模式、LLM 单开降级与原因码', () => {
     assert.equal(full.features.rerank?.available, true);
     assert.equal(full.revision, 3);
     assert.equal(full.generatedAt, 100);
+    assert.deepEqual(full.issues, []);
 
     const local = resolveCapabilitySnapshot({ ...base, llm: { ...llmOn, available: false, reason: 'no-model' } });
     assert.equal(local.mode, 'local');
@@ -27,6 +28,7 @@ test('能力快照：三档模式、LLM 单开降级与原因码', () => {
     assert.equal(local.features.rerank?.available, false);
     assert.equal(local.features.rerank?.reason, 'no-model');
     assert.deepEqual(local.reasons, ['no-model']);
+    assert.deepEqual(local.issues.map((issue) => issue.code), ['llm-unavailable']);
 
     const localWithoutLlmFeature = resolveCapabilitySnapshot({ ...base, llm: { available: false }, features: {} });
     assert.equal(localWithoutLlmFeature.mode, 'local');
@@ -39,10 +41,12 @@ test('能力快照：三档模式、LLM 单开降级与原因码', () => {
     assert.equal(minimal.vector.available, false);
     assert.equal(minimal.vector.reason, 'vector-disabled');
     assert.deepEqual(minimal.reasons, ['vector-disabled']);
+    assert.deepEqual(minimal.issues, []);
 
     const warming = resolveCapabilitySnapshot({ vector: { ...vectorOn, healthy: false, warming: true }, features: {} });
     assert.equal(warming.mode, 'minimal');
     assert.equal(warming.vector.reason, 'vector-warming');
+    assert.deepEqual(warming.issues.map((issue) => issue.code), ['vector-warming']);
 
     const llmOnly = resolveCapabilitySnapshot({ vector: { ...vectorOn, configured: false }, llm: llmOn, features: rerank });
     assert.equal(llmOnly.mode, 'llm-only');
@@ -50,6 +54,7 @@ test('能力快照：三档模式、LLM 单开降级与原因码', () => {
     assert.equal(llmOnly.vector.available, false);
     assert.equal(llmOnly.features.rerank?.available, true);
     assert.deepEqual(llmOnly.reasons, ['vector-unconfigured']);
+    assert.deepEqual(llmOnly.issues.map((issue) => issue.code), ['vector-unconfigured']);
 });
 
 test('能力服务：配置/LLM 变化递增 revision、通知订阅者并驱动模式', async () => {
