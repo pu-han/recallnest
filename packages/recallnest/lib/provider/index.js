@@ -1650,6 +1650,9 @@ export class LocalMemoryService                             {
             capabilityCause                    ;
             capabilityChangeQueue                         = null;
             shuttingDown = false;
+            capabilityProbeTimer                                        = null;
+            capabilityProbeInFlight = false;
+            lastCapabilityProbeAt = 0;
             rerankFetch                          ;
             defaultWriteScope                                   = 'session';
             projectScope                         ;
@@ -1715,6 +1718,7 @@ export class LocalMemoryService                             {
         this.cfg = resolveConfig(config);
         this.capabilityChangeQueue = new ChangeCoalescer((reasons) => {
             this.refreshCapabilities(reasons.join(','));
+            void this.probeCapabilities().catch(() => { });
         }, 25);
         this.associations = new AssociationStore(join(this.cfg.storeDir, 'associations.json'));
         const override = readProviderOverride(this.cfg.storeDir);
@@ -2357,6 +2361,7 @@ export class LocalMemoryService                             {
         if (kind === 'local' && this.cfg.vector.enabled && this.cfg.vector.configured)
             this.startEmbedServer();
         this.refreshCapabilities('vector:provider');
+        void this.probeCapabilities(true).catch(() => { });
         return {
             ok: true,
             provider: kind,
@@ -2381,6 +2386,7 @@ export class LocalMemoryService                             {
             await this.ensureEmbedServer(60000);
         })().catch(() => { }).finally(() => {
             this.refreshCapabilities('vector:service');
+            void this.probeCapabilities(true).catch(() => { });
         });
     }
             async applyPortFallback()                {
@@ -2442,6 +2448,7 @@ export class LocalMemoryService                             {
     async startEmbedServerManually()                            {
         const state = await this.ensureEmbedServer(25000);
         this.refreshCapabilities('vector:start');
+        void this.probeCapabilities(true).catch(() => { });
         return state;
     }
     stopEmbedServerManually()   
@@ -2455,6 +2462,7 @@ export class LocalMemoryService                             {
             return { stopped: false, reason: 'EXTERNAL_INSTANCE' };
         const result = { stopped: mgr.stop(), reason: mgr.isOwned ? 'NOT_RUNNING' : 'STOPPED' }         ;
         this.refreshCapabilities('vector:stop');
+        void this.probeCapabilities(true).catch(() => { });
         return result;
     }
     async embedServerStatus()           
@@ -3495,6 +3503,10 @@ export class LocalMemoryService                             {
             void this.retryPendingEmbeds().catch(() => { });
         }, 60000);
         this.embedRetryTimer.unref?.();
+        this.capabilityProbeTimer = setInterval(() => {
+            void this.probeCapabilities().catch(() => { });
+        }, 60000);
+        this.capabilityProbeTimer.unref?.();
         const initial = setTimeout(() => {
             this.initialDrainTimer = null;
             void this.retryPendingEmbeds().catch(() => { });
@@ -3594,6 +3606,33 @@ export class LocalMemoryService                             {
     }
     flushCapabilityChanges()                     {
         this.capabilityChangeQueue?.flushNow();
+        return this.capabilities();
+    }
+    async probeCapabilities(force = false)                              {
+        if (this.shuttingDown || !this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return this.capabilities();
+        const now = Date.now();
+        if (this.capabilityProbeInFlight)
+            return this.capabilities();
+        if (!force && now - this.lastCapabilityProbeAt < CAPABILITY_PROBE_TTL_MS)
+            return this.capabilities();
+        this.capabilityProbeInFlight = true;
+        this.lastCapabilityProbeAt = now;
+        const before = this.embed.isHealthy;
+        try {
+            let healthy = false;
+            try {
+                healthy = await this.embed.healthCheck(2000);
+            }
+            catch {
+                healthy = false;
+            }
+            if (!this.shuttingDown && healthy !== before)
+                this.refreshCapabilities('probe:vector');
+        }
+        finally {
+            this.capabilityProbeInFlight = false;
+        }
         return this.capabilities();
     }
             readLlmCapability()                     {
@@ -3744,11 +3783,15 @@ export class LocalMemoryService                             {
         const entry = this.archive.archive(key, by, note);
         if (entry === undefined)
             throw memoryError('SCOPE_NOT_ARCHIVABLE', `无法归档作用域 ${key}`);
+        this.markCapabilityChange('scope:archive');
         return entry;
     }
     restoreScope(scope        )          {
         const key = this.canonicalScope(scope);
-        return this.archive.restore(key);
+        const restored = this.archive.restore(key);
+        if (restored)
+            this.markCapabilityChange('scope:restore');
+        return restored;
     }
     archivedProjectScopes()                      {
         return this.archive.list();
@@ -4464,6 +4507,8 @@ export class LocalMemoryService                             {
                     out.push({ level, removed });
             }
         }
+        if (out.length > 0)
+            this.markCapabilityChange('blocks:unblock');
         return out;
     }
     clearBlocks(agent         , level            )         {
@@ -4475,6 +4520,8 @@ export class LocalMemoryService                             {
             removed += this.blocks.list(level, key).length;
             this.blocks.clear(level, key);
         }
+        if (removed > 0)
+            this.markCapabilityChange('blocks:clear');
         return removed;
     }
     async requestBlock(agent         , input                    )                             {
@@ -4584,6 +4631,7 @@ export class LocalMemoryService                             {
                 ...(record.kind !== '' ? { recordKind: record.kind } : {}),
             });
         }
+        this.markCapabilityChange('blocks:add');
         return { outcome: 'blocked', blocks: written, records, containsRule };
     }
             scopeHasRule(scope        )          {
@@ -9024,6 +9072,10 @@ export class LocalMemoryService                             {
             clearTimeout(this.initialDrainTimer);
             this.initialDrainTimer = null;
         }
+        if (this.capabilityProbeTimer) {
+            clearInterval(this.capabilityProbeTimer);
+            this.capabilityProbeTimer = null;
+        }
         this.embedKeepAlive?.stop();
         this.embedKeepAlive = null;
         try {
@@ -9073,6 +9125,7 @@ function portOf(endpoint        )                {
     }
 }
 const WARMING_MAX_MS = 180000;
+const CAPABILITY_PROBE_TTL_MS = 30000;
 function memoryError(code        , message        )           
                  
   {

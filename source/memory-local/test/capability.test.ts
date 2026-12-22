@@ -115,3 +115,43 @@ test('能力服务：配置/LLM 变化递增 revision、通知订阅者并驱动
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('能力主动探针：健康变化触发重算，TTL 内去重，force 可绕过', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-capability-probe-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    let healthy = false;
+    let calls = 0;
+    svc.embed = {
+        kind: 'local',
+        isLocalServer: true,
+        identity: { model: 'bge-m3', dims: 1024 },
+        get isHealthy() { return healthy; },
+        embed: async () => null,
+        healthCheck: async () => { calls += 1; healthy = true; return true; },
+        markUp() { healthy = true; },
+        markDown() { healthy = false; },
+    } as never;
+    svc.cfg.vector.enabled = true;
+    svc.cfg.vector.configured = true;
+    try {
+        const before = svc.capabilities();
+        assert.equal(before.vector.available, false);
+        assert.equal(before.vector.reason, 'vector-unhealthy');
+        const probed = await svc.probeCapabilities(true);
+        assert.equal(calls, 1);
+        assert.equal(probed.vector.available, true);
+        assert.ok(probed.revision > before.revision);
+        await svc.probeCapabilities();
+        assert.equal(calls, 1, 'TTL 内不重复探针');
+        await svc.probeCapabilities(true);
+        assert.equal(calls, 2, 'force 必须绕过 TTL');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

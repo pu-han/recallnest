@@ -253,6 +253,9 @@ export class CordisMemoryService extends Service {
     flushCapabilityChanges(): ReturnType<LocalMemoryService['flushCapabilityChanges']> {
         return this.impl.flushCapabilityChanges();
     }
+    probeCapabilities(force = false): ReturnType<LocalMemoryService['probeCapabilities']> {
+        return this.impl.probeCapabilities(force);
+    }
     subscribeCapabilities(listener: Parameters<LocalMemoryService['subscribeCapabilities']>[0]): ReturnType<LocalMemoryService['subscribeCapabilities']> {
         return this.impl.subscribeCapabilities(listener);
     }

@@ -253,6 +253,9 @@ export class CordisMemoryService extends Service {
     flushCapabilityChanges()                                                           {
         return this.impl.flushCapabilityChanges();
     }
+    probeCapabilities(force = false)                                                      {
+        return this.impl.probeCapabilities(force);
+    }
     subscribeCapabilities(listener                                                            )                                                          {
         return this.impl.subscribeCapabilities(listener);
     }
