@@ -1198,6 +1198,22 @@ window.__ModuleLoader__.load({
                     setBusy(false);
                 }
             };
+            const restoreValidity = async () => {
+                setBusy(true);
+                setError('');
+                try {
+                    await api('restore-validity', { id: rec.id });
+                    onSaved && onSaved();
+                }
+                catch (e) {
+                    setError(String(e.message || e));
+                }
+                finally {
+                    setBusy(false);
+                }
+            };
+            const canRestoreValidity = !rec.tombstoned && !rec.quarantined && !rec.supersededBy && !isExpired(rec)
+                && (rec.invalidated || (Array.isArray(rec.conflictWith) && rec.conflictWith.length > 0));
             const cancelEdit = () => {
                 setEditing(false);
                 setContent(rec.content);
@@ -1274,7 +1290,13 @@ window.__ModuleLoader__.load({
                 : null, error ? h('div', { className: 'err' }, error) : null, open && !editing
                 ? h('div', { className: 'acts' }, rec.tombstoned
                     ? h('button', { disabled: busy, onClick: restore }, busy ? '…' : '恢复这条记忆')
-                    : h('button', { onClick: () => setEditing(true) }, '编辑'), typeof onUnblock === 'function' && rec.blocked
+                    : h('button', { onClick: () => setEditing(true) }, '编辑'), canRestoreValidity
+                    ? h('button', {
+                        disabled: busy,
+                        title: '清除自动失效/冲突标记并恢复休眠状态；不会绕过墓碑、隔离或新版取代',
+                        onClick: restoreValidity,
+                    }, busy ? '…' : rec.invalidated ? '恢复失效' : '清除冲突标记')
+                    : null, typeof onUnblock === 'function' && rec.blocked
                     ? h('button', {
                         className: 'linkbtn',
                         disabled: busy,
@@ -4901,29 +4923,104 @@ window.__ModuleLoader__.load({
             const canReindex = Boolean(embedServer && embedServer.enabled && (embedServer.configured === undefined ? Boolean(embedServer.baseUrl) : embedServer.configured));
             const [maintMsg, setMaintMsg] = React.useState('');
             const [bakMsg, setBakMsg] = React.useState('');
+            const [backups, setBackups] = React.useState([]);
+            const [backupBusy, setBackupBusy] = React.useState('');
+            const loadBackups = async () => {
+                try {
+                    const out = await api('backups');
+                    setBackups(Array.isArray(out && out.backups) ? out.backups : []);
+                }
+                catch (e) {
+                    setBakMsg(`读取备份列表失败：${String(e.message || e)}`);
+                }
+            };
+            React.useEffect(() => { void loadBackups(); }, []);
             const runBackup = async () => {
+                if (backupBusy !== '')
+                    return;
+                setBackupBusy('create');
                 setBakMsg('备份中…');
                 try {
                     const out = await api('backups', {});
                     setBakMsg(`已备份：${out.name}（${out.records} 条 / ${(Number(out.bytes) / 1024).toFixed(1)} KB）`);
-                    setTimeout(() => setBakMsg(''), 6000);
+                    await loadBackups();
                 }
                 catch (e) {
                     setBakMsg(`备份失败：${String(e.message || e)}`);
                 }
+                finally {
+                    setBackupBusy('');
+                }
             };
-            const runRestoreBackup = async () => {
-                if (!window.confirm('从最近一次本地备份恢复？\n恢复只做「补齐缺失记录」，不会覆盖现有记忆。'))
+            const runRestoreBackup = async (name) => {
+                const target = typeof name === 'string' && name !== '' ? name : '';
+                if (!window.confirm(target === ''
+                    ? '从最近一次本地备份恢复？\n恢复只做「补齐缺失记录」，不会覆盖现有记忆。'
+                    : `从备份 ${target} 恢复？\n恢复只做「补齐缺失记录」，不会覆盖现有记忆。`))
                     return;
+                setBackupBusy('restore');
                 setBakMsg('恢复中…');
                 try {
-                    const out = await api('backups/restore', {});
+                    const out = await api('backups/restore', target === '' ? {} : { name: target });
                     setBakMsg(`已从 ${out.restoredFrom} 恢复：新增 ${out.imported}，跳过 ${out.skipped}`);
-                    setTimeout(() => { setBakMsg(''); if (typeof load === 'function')
-                        load(); }, 1500);
+                    await load();
                 }
                 catch (e) {
                     setBakMsg(`恢复失败：${String(e.message || e)}`);
+                }
+                finally {
+                    setBackupBusy('');
+                }
+            };
+            const runDownloadBackup = async (name) => {
+                if (backupBusy !== '')
+                    return;
+                setBackupBusy('download');
+                setBakMsg('导出备份中…');
+                try {
+                    const res = await fetch(`${API}/backups/download?name=${encodeURIComponent(name)}`);
+                    if (!res.ok) {
+                        let detail = `HTTP ${res.status}`;
+                        try {
+                            const wire = await res.json();
+                            detail = (wire && wire.error && wire.error.message) || detail;
+                        }
+                        catch (error) { noteClientError('client', error); }
+                        throw new Error(detail);
+                    }
+                    const blob = await res.blob();
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = name;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 2000);
+                    setBakMsg(`已导出备份：${name}`);
+                }
+                catch (e) {
+                    setBakMsg(`导出备份失败：${String(e.message || e)}`);
+                }
+                finally {
+                    setBackupBusy('');
+                }
+            };
+            const runDeleteBackup = async (name) => {
+                if (backupBusy !== '')
+                    return;
+                if (!window.confirm(`删除备份 ${name}？\n只删除这一份本地快照及对应的核心块备份，不会改动当前记忆。`))
+                    return;
+                setBackupBusy('delete');
+                setBakMsg('删除备份中…');
+                try {
+                    const out = await api('backups/delete', { name });
+                    setBakMsg(`已删除备份：${out.name}`);
+                    await loadBackups();
+                }
+                catch (e) {
+                    setBakMsg(`删除备份失败：${String(e.message || e)}`);
+                }
+                finally {
+                    setBackupBusy('');
                 }
             };
             const runConsolidate = async () => {
@@ -4950,7 +5047,9 @@ window.__ModuleLoader__.load({
                                 h('button', { key: 'no', disabled: embedBusy, onClick: () => setDangerAsk('') }, '取消')]
                             : h('button', { key: 'ask', disabled: embedBusy, onClick: () => maintenanceAction('reindex') }, '重建全部向量'))
                         : h('span', { className: 'muted' }, '无'))
-                    : h('span', { className: 'muted' }, '向量未启用')), h('div', { className: 'maint-row' }, h('span', { className: 'grow' }, `记忆巩固：${maintMsg || '把同簇的零散记忆合并成一条稳定结论'}`), h('button', { onClick: runConsolidate }, '立即巩固')), h('div', { className: 'maint-row' }, h('span', { className: 'grow' }, bakMsg || '本地备份：固定目录 <storeDir>/backups（gzip JSONL，可随时恢复）'), h('button', { onClick: runBackup }, '立即备份'), h('button', { onClick: runRestoreBackup }, '恢复最近备份')), h('div', { className: 'maint-row' }, h('span', { className: 'grow' }, `记忆数据：${maintenance.records} 条`), maintenance.storeDir ? h('span', { className: 'muted path', title: maintenance.storeDir }, maintenance.storeDir) : null, maintenance.records > 0
+                    : h('span', { className: 'muted' }, '向量未启用')), h('div', { className: 'maint-row' }, h('span', { className: 'grow' }, `记忆巩固：${maintMsg || '把同簇的零散记忆合并成一条稳定结论'}`), h('button', { onClick: runConsolidate }, '立即巩固')), h('div', { className: 'maint-row' }, h('span', { className: 'grow' }, bakMsg || '本地备份：纯手动，不会自动创建或删除；文件位于 <storeDir>/backups'), h('button', { disabled: backupBusy !== '', title: '手动创建一份本地备份；不会自动触发', onClick: runBackup }, backupBusy === 'create' ? '备份中…' : '立即备份'), h('button', { disabled: backupBusy !== '', title: '重新读取备份列表', onClick: () => void loadBackups() }, '刷新列表')), backups.length === 0
+                    ? h('div', { className: 'maint-row' }, h('span', { className: 'muted' }, '还没有本地备份；点击「立即备份」手动创建一份。'))
+                    : backups.map((backup) => h('div', { className: 'maint-row', key: backup.name }, h('span', { className: 'grow' }, `${backup.name} · ${fmtTime(backup.createdAt)} · ${(Number(backup.bytes) / 1024).toFixed(1)} KB`), h('button', { disabled: backupBusy !== '', title: '从这份备份恢复（只补齐缺失记录）', onClick: () => void runRestoreBackup(backup.name) }, backupBusy === 'restore' ? '恢复中…' : '恢复'), h('button', { disabled: backupBusy !== '', title: '导出这份本地备份（下载快照文件）', onClick: () => void runDownloadBackup(backup.name) }, backupBusy === 'download' ? '导出中…' : '导出'), h('button', { disabled: backupBusy !== '', title: '删除这份本地备份及其核心块备份', onClick: () => void runDeleteBackup(backup.name) }, backupBusy === 'delete' ? '删除中…' : '删除'))), h('div', { className: 'maint-row' }, h('span', { className: 'grow' }, `记忆数据：${maintenance.records} 条`), maintenance.storeDir ? h('span', { className: 'muted path', title: maintenance.storeDir }, maintenance.storeDir) : null, maintenance.records > 0
                     ? (dangerAsk === 'wipe'
                         ? [h('button', { key: 'ok', className: 'danger', disabled: embedBusy, onClick: () => maintenanceAction('wipe') }, `确认清空 ${maintenance.records} 条（不可恢复）`),
                             h('button', { key: 'no', disabled: embedBusy, onClick: () => setDangerAsk('') }, '取消')]

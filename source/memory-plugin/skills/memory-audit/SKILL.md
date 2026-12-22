@@ -43,5 +43,6 @@ description: 排查记忆系统为什么没召回、为什么注入了某条、�
 ## 5. 恢复
 
 - 被自动冲突裁决写入 `validUntil`：确认是误判后 `memory_restore` mode=validity id=...（同时清除冲突标记）。
+- 面板记录页对已失效记录也提供「恢复失效」按钮；它只清除自动失效/冲突/休眠标记，不会绕过墓碑、隔离、候选状态、新版取代或 TTL 过期。
 - 被 `memory_forget` 或容量淘汰软删：`memory_restore` mode=forgotten；`force` 只在用户确认后用于过期墓碑或被新版取代的记录。
 - 恢复前先 `memory_diff` / `memory_get` 确认是不是新版才该保留；恢复后重新检索确认可见，再跑 `memory_repair` check。

@@ -292,6 +292,12 @@ export class CordisMemoryService extends Service {
     createBackup()                                                 {
         return this.impl.createBackup();
     }
+    readBackup(name        )                                               {
+        return this.impl.readBackup(name);
+    }
+    deleteBackup(name        )                                                 {
+        return this.impl.deleteBackup(name);
+    }
     restoreBackup(name        )                                                  {
         return this.impl.restoreBackup(name);
     }

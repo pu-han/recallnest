@@ -24,6 +24,7 @@ const CLIENT_ERROR_CODES = new Set([
     'QUERY_EMPTY', 'QUERY_INVALID', 'SESSION_REQUIRED', 'SCOPE_EMPTY', 'SCOPE_NOT_VISIBLE',
     'SCOPE_NAME_INVALID', 'SCOPE_NAME_TAKEN', 'SCOPE_NAME_UNSUPPORTED', 'SCOPE_DESCRIPTION_TOO_LONG',
     'SCOPE_ARCHIVED', 'SCOPE_NOT_ARCHIVABLE', 'SCOPE_BLOCKED',
+    'BACKUP_NAME_INVALID',
 ]);
 function writeError(res, error) {
     const code = typeof error?.code === 'string' ? error.code : 'internal';
@@ -1752,11 +1753,53 @@ async function handle(ctx, routePath, req, res) {
             writeJson(res, { ok: true, value: { backups: memory.listBackups() } });
             return;
         }
+        if (method === 'GET' && path === '/backups/download') {
+            if (typeof memory.readBackup !== 'function')
+                throw new ApiError(501, 'NOT_SUPPORTED', 'provider 未提供备份导出接口（请升级 @pu-han/recallnest）');
+            const name = String(url.searchParams.get('name') ?? '');
+            if (name === '')
+                throw new ApiError(400, 'BACKUP_NAME_INVALID', '缺少备份文件名');
+            let backup;
+            try {
+                backup = memory.readBackup(name);
+            }
+            catch (error) {
+                if (error?.code === 'BACKUP_NOT_FOUND')
+                    throw new ApiError(404, 'BACKUP_NOT_FOUND', error.message);
+                throw error;
+            }
+            try {
+                res.writeHead(200, {
+                    'content-type': backup.name.endsWith('.gz') ? 'application/gzip' : 'application/x-ndjson; charset=utf-8',
+                    'content-length': String(backup.bytes),
+                    'content-disposition': `attachment; filename="${backup.name}"`,
+                    'cache-control': 'no-store',
+                });
+                res.end(backup.data);
+            }
+            catch (error) { notePanelError('panel', error); }
+            return;
+        }
         if (method === 'POST' && path === '/backups') {
             if (typeof memory.createBackup !== 'function')
                 throw new ApiError(501, 'NOT_SUPPORTED', 'provider 未提供备份接口（请升级 @pu-han/recallnest）');
             const result = memory.createBackup();
+            try { memory.recordPanelAction?.('panel:backup', { name: result.name, records: result.records }); } catch (error) { notePanelError('panel', error); }
             console.log(`[dsh-memory-panel] 创建本地备份 ${result.name}（${result.records} 条 / ${(result.bytes / 1024).toFixed(1)} KB）`);
+            writeJson(res, { ok: true, value: result });
+            return;
+        }
+        if (method === 'POST' && path === '/backups/delete') {
+            if (typeof memory.deleteBackup !== 'function')
+                throw new ApiError(501, 'NOT_SUPPORTED', 'provider 未提供删除备份接口（请升级 @pu-han/recallnest）');
+            const body = await readJsonBody(req);
+            const name = String(body.name ?? '');
+            if (name === '')
+                throw new ApiError(400, 'BACKUP_NAME_INVALID', '缺少备份文件名');
+            const result = memory.deleteBackup(name);
+            if (!result.deleted)
+                throw new ApiError(404, 'BACKUP_NOT_FOUND', `备份不存在：${name}`);
+            try { memory.recordPanelAction?.('panel:backup-delete', { name: result.name }); } catch (error) { notePanelError('panel', error); }
             writeJson(res, { ok: true, value: result });
             return;
         }
@@ -2159,6 +2202,21 @@ async function handle(ctx, routePath, req, res) {
             if (!result.restored)
                 throw new ApiError(409, 'RESTORE_FAILED', `无法恢复：${result.reason ?? 'unknown'}`);
             store.scheduleFlush();
+            writeJson(res, { ok: true, value: result });
+            return;
+        }
+        if (method === 'POST' && path === '/restore-validity') {
+            if (typeof memory.restoreValidity !== 'function')
+                throw new ApiError(501, 'NOT_SUPPORTED', 'provider 未提供失效恢复接口（请升级 @pu-han/recallnest）');
+            const body = await readJsonBody(req);
+            const id = String(body.id ?? '');
+            if (id === '')
+                throw new ApiError(400, 'RECORD_NOT_FOUND', '缺少 id');
+            const result = memory.restoreValidity(id);
+            if (!result.restored)
+                throw new ApiError(409, 'RESTORE_FAILED', `无法恢复：${result.reason ?? 'unknown'}`);
+            store.scheduleFlush();
+            try { memory.recordPanelAction?.('panel:restore-validity', { id }); } catch (error) { notePanelError('panel', error); }
             writeJson(res, { ok: true, value: result });
             return;
         }

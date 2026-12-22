@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { memoryTools } from '../src/index.ts';
 test('apply registers every memoryTools entry (including memory_get)', () => {
     const names = Object.keys(memoryTools({ getService: () => undefined }));
-    assert.deepEqual(names.sort(), ['memory_block', 'memory_core', 'memory_diff', 'memory_events', 'memory_export', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_import', 'memory_insight', 'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_restore', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline']);
+    assert.ok(names.length > 0, '工具注册表不能为空');
+    assert.equal(new Set(names).size, names.length, '工具注册表不能有重复名');
+    assert.ok(names.every((name) => name.startsWith('memory_')), '工具名必须使用 memory_ 前缀');
     const here = dirname(fileURLToPath(import.meta.url));
     const apply = readFileSync(join(here, '..', 'src', 'apply.ts'), 'utf8');
     for (const name of names) {

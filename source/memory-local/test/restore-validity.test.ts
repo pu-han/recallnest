@@ -41,3 +41,46 @@ test('restoreValidity：清除自动失效与冲突标记，记录重新可检�
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('restoreValidity：墓碑、隔离、候选、过期、被取代时拒绝并给出原因', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restore-validity-states-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    const mark = (id: string, fields: Record<string, unknown>): void => {
+        const scopeStore = svc.store.scope('global');
+        const record = scopeStore.records.get(id)! as Record<string, unknown>;
+        Object.assign(record, fields);
+        scopeStore.insert(record as never);
+    };
+    try {
+        const tomb = await svc.save({ scope: 'global', kind: 'fact', content: '墓碑状态的记录' });
+        mark(tomb.id, { validUntil: Date.now() - 1000 });
+        await svc.forget({ id: tomb.id });
+        assert.deepEqual(svc.restoreValidity(tomb.id), { restored: false, reason: 'tombstoned' });
+        assert.equal((svc.store.scope('global').records.get(tomb.id) as { validUntil?: number }).validUntil !== undefined, true, '失败时不能清掉失效标记');
+
+        const candidate = await svc.save({ scope: 'global', kind: 'fact', content: '候选状态的记录', candidate: true } as never);
+        mark(candidate.id, { validUntil: Date.now() - 1000 });
+        assert.deepEqual(svc.restoreValidity(candidate.id), { restored: false, reason: 'candidate' });
+
+        const quarantined = await svc.save({ scope: 'global', kind: 'fact', content: '隔离状态的记录' });
+        mark(quarantined.id, { validUntil: Date.now() - 1000, quarantinedAt: Date.now() - 1000 });
+        assert.deepEqual(svc.restoreValidity(quarantined.id), { restored: false, reason: 'quarantined' });
+
+        const expired = await svc.save({ scope: 'global', kind: 'fact', content: '过期状态的记录' });
+        mark(expired.id, { validUntil: Date.now() - 1000, expiredAt: Date.now() - 1000 });
+        assert.deepEqual(svc.restoreValidity(expired.id), { restored: false, reason: 'expired' });
+
+        const older = await svc.save({ scope: 'global', kind: 'fact', content: '被取代的旧记录' });
+        await svc.save({ scope: 'global', kind: 'fact', content: '取代它的新记录', supersedes: older.id });
+        mark(older.id, { validUntil: Date.now() - 1000 });
+        assert.deepEqual(svc.restoreValidity(older.id), { restored: false, reason: 'superseded' });
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

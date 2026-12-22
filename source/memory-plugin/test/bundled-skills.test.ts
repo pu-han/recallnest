@@ -35,6 +35,18 @@ test('memory-recovery 随包技能存在，覆盖失效恢复与导入导出', (
     assert.match(skill, /memory_export/);
     assert.match(skill, /memory_import/);
 });
+test('包与面板描述不把工具/技能数量写死（能力按注册表动态发现）', () => {
+    const descriptions = [
+        JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).description,
+        JSON.parse(readFileSync(join(root, 'source', 'memory-plugin', 'package.json'), 'utf8')).description,
+        JSON.parse(readFileSync(join(root, 'source', 'memory-panel', 'locale', 'zh.json'), 'utf8')).meta.description,
+        JSON.parse(readFileSync(join(root, 'source', 'memory-panel', 'locale', 'en.json'), 'utf8')).meta.description,
+    ];
+    for (const description of descriptions) {
+        assert.equal(typeof description, 'string');
+        assert.doesNotMatch(description, /\d+\s*个?\s*(?:工具|技能)|\b\d+\s+(?:tools?|skills?)\b/i);
+    }
+});
 test('工具描述引导 Agent 加载 memory-hook-scripts 技能', () => {
     const toolSrc = readFileSync(join(root, 'source', 'tool-memory', 'src', 'index.ts'), 'utf8');
     assert.match(toolSrc, /memory-hook-scripts/, 'memory_hooks / memory_save 的 description 要点名技能名');

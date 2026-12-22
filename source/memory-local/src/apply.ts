@@ -292,6 +292,12 @@ export class CordisMemoryService extends Service {
     createBackup(): ReturnType<LocalMemoryService['createBackup']> {
         return this.impl.createBackup();
     }
+    readBackup(name: string): ReturnType<LocalMemoryService['readBackup']> {
+        return this.impl.readBackup(name);
+    }
+    deleteBackup(name: string): ReturnType<LocalMemoryService['deleteBackup']> {
+        return this.impl.deleteBackup(name);
+    }
     restoreBackup(name: string): ReturnType<LocalMemoryService['restoreBackup']> {
         return this.impl.restoreBackup(name);
     }

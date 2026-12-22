@@ -2905,7 +2905,7 @@ export interface RestoreResult {
 export function memoryRestoreTool(opts: MemoryToolsOptions): ToolSpec<RestoreArgs, RestoreResult> {
     return {
         name: 'memory_restore',
-        description: 'Restore a memory. mode=validity (default) clears automatic invalidation (validUntil / conflict markers) so the record is active again; mode=forgotten restores a tombstoned (memory_forget) record, optionally with force to bypass tombstone retention. Requires write permission in the record scope; ambiguous prefixes must be expanded to a full id.',
+        description: 'Restore a memory. mode=validity (default) clears automatic invalidation (validUntil / conflict / dormant markers) so the record is active again, but it will refuse records that remain hidden by tombstone, quarantine, candidate status, supersession, or TTL expiry and report the reason; mode=forgotten restores a tombstoned (memory_forget) record, optionally with force to bypass tombstone retention. Requires write permission in the record scope; ambiguous prefixes must be expanded to a full id.',
         parameters: {
             id: { type: 'string', required: true, description: '记忆 id 或唯一前缀；匹配多条时必须给完整 id' },
             mode: { type: 'string', enum: ['validity', 'forgotten'], description: 'validity（默认）撤销自动失效；forgotten 恢复被软删的记录' },

@@ -19,6 +19,8 @@ registerHooks({
     },
 });
 const { apply } = await import(new URL('../../../packages/recallnest/lib/index.js', import.meta.url).href);
+const { memoryTools: builtMemoryTools } = await import(new URL('../../../packages/recallnest/lib/tools/index.js', import.meta.url).href);
+const expectedTools = Object.keys(builtMemoryTools({ getService: () => undefined })).sort();
 function fakeCtx() {
     const tools = [];
     const routes = [];
@@ -48,13 +50,14 @@ function fakeCtx() {
     };
     return { ctx, tools, routes, handlers, skills, holder };
 }
-test('0.109.0：apply 装配四半边：20 个工具 + 面板路由 + 注入监听 + 技能注册', () => {
+test('0.109.0：apply 装配四半边：工具、面板路由、注入监听与技能注册', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-assembly-'));
     try {
         const env = fakeCtx();
         apply(env.ctx, { storeDir: dir, scopes: { global: true }, retrieval: { vector: { enabled: false } }, inject: { enabled: false } });
         const names = env.tools.map((tool) => tool.name).sort();
-        assert.deepEqual(names, ['memory_block', 'memory_core', 'memory_diff', 'memory_events', 'memory_export', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_import', 'memory_insight', 'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_restore', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline']);
+        assert.ok(expectedTools.length > 0, '打包后的工具注册表不能为空');
+        assert.deepEqual(names, expectedTools, '装配注册的工具必须与动态注册表一致');
         assert.ok(env.holder.memory !== undefined, 'provider 必须注册 memory 服务');
         assert.ok(env.routes.some((route) => route.path === '/memory/api'), '面板路由必须注册');
         assert.ok(env.handlers.size > 0, '注入侧必须挂上 pre-step / event 监听');
@@ -80,7 +83,7 @@ test('0.109.0：单半边失败不影响其它半边（part 的隔离语义）',
             return undefined;
         };
         apply(env.ctx, { storeDir: dir, scopes: { global: true }, retrieval: { vector: { enabled: false } }, inject: { enabled: false } });
-        assert.equal(env.tools.length, 20, '面板失败不应影响工具注册');
+        assert.equal(env.tools.length, expectedTools.length, '面板失败不应影响工具注册');
         assert.ok(env.handlers.size > 0, '面板失败不应影响注入监听');
     }
     finally {

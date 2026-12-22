@@ -12,10 +12,10 @@ function ctxWith(service) {
     return { get: (name) => (name === 'memory' ? service : undefined), logger: { warn() { } } };
 }
 function fakeRes() {
-    const out = { status: null, body: null };
+    const out = { status: null, body: null, headers: null };
     return {
         out,
-        writeHead(status) { out.status = status; },
+        writeHead(status, headers) { out.status = status; out.headers = headers ?? null; },
         end(text) { try {
             out.body = JSON.parse(text);
         }
@@ -82,7 +82,7 @@ test('面板 /consolidate 走服务层巩固接口（无向量时安全返回 0�
         rmSync(dir, { recursive: true, force: true });
     }
 });
-test('面板备份接口：创建 / 列出 / 恢复最近备份', async () => {
+test('面板备份接口：创建 / 列出 / 导出 / 恢复 / 手动删除', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-panel-backup-'));
     const svc = new LocalMemoryService({ storeDir: dir, scopes: { global: true, project: true } });
     const ctx = ctxWith(svc);
@@ -96,10 +96,54 @@ test('面板备份接口：创建 / 列出 / 恢复最近备份', async () => {
         await handleRequest(ctx, ROUTE, get(`${ROUTE}/backups`), listed);
         assert.equal(listed.out.status, 200);
         assert.equal(listed.out.body.value.backups.length, 1);
+        const backupName = created.out.body.value.name;
+        const downloaded = fakeRes();
+        await handleRequest(ctx, ROUTE, get(`${ROUTE}/backups/download?name=${encodeURIComponent(backupName)}`), downloaded);
+        assert.equal(downloaded.out.status, 200);
+        assert.equal(downloaded.out.headers['content-disposition'], `attachment; filename="${backupName}"`);
         const restored = fakeRes();
         await handleRequest(ctx, ROUTE, post(`${ROUTE}/backups/restore`, {}), restored);
         assert.equal(restored.out.status, 200);
         assert.ok(typeof restored.out.body.value.restoredFrom === 'string');
+        const deleted = fakeRes();
+        await handleRequest(ctx, ROUTE, post(`${ROUTE}/backups/delete`, { name: backupName }), deleted);
+        assert.equal(deleted.out.status, 200);
+        assert.equal(deleted.out.body.value.deleted, true);
+        const afterDelete = fakeRes();
+        await handleRequest(ctx, ROUTE, get(`${ROUTE}/backups`), afterDelete);
+        assert.equal(afterDelete.out.body.value.backups.length, 0);
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+test('面板 /restore-validity：清除自动失效，墓碑状态返回失败', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-panel-restore-validity-'));
+    const svc = new LocalMemoryService({ storeDir: dir, scopes: { global: true, project: true } });
+    const ctx = ctxWith(svc);
+    const mark = (id, fields) => {
+        const scopeStore = svc.store.peek('global');
+        const record = scopeStore.records.get(id);
+        Object.assign(record, fields);
+        scopeStore.insert(record);
+    };
+    try {
+        const rec = await svc.save({ scope: 'global', kind: 'fact', content: '面板恢复失效测试' });
+        mark(rec.id, { validUntil: Date.now() - 1000 });
+        const res = fakeRes();
+        await handleRequest(ctx, ROUTE, post(`${ROUTE}/restore-validity`, { id: rec.id }), res);
+        assert.equal(res.out.status, 200);
+        assert.equal(res.out.body.value.restored, true);
+        assert.equal(svc.store.peek('global').records.get(rec.id).validUntil, undefined);
+
+        const tomb = await svc.save({ scope: 'global', kind: 'fact', content: '面板墓碑失效测试' });
+        mark(tomb.id, { validUntil: Date.now() - 1000 });
+        await svc.forget({ id: tomb.id });
+        const failed = fakeRes();
+        await handleRequest(ctx, ROUTE, post(`${ROUTE}/restore-validity`, { id: tomb.id }), failed);
+        assert.equal(failed.out.status, 409);
+        assert.match(failed.out.body.error.message, /tombstoned/);
     }
     finally {
         svc.flushSync();

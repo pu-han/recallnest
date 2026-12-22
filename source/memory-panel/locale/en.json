@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "RecallNest",
-    "description": "Local long-term memory: self-developed MDK kernel, Episode→Event→Fact event graph, 20 tools, automatic recall, explicit relation graph, audit chain and default-at-rest PII encryption; JSONL storage + local vector search."
+    "description": "Local long-term memory: self-developed MDK kernel, Episode→Event→Fact event graph, bundled tools and skills, automatic recall, explicit relation graph, audit chain and default-at-rest PII encryption; JSONL storage + local vector search."
   }
 }

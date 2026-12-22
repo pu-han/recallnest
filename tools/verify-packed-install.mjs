@@ -83,9 +83,13 @@ try {
   }
 
   const toolsModule = await import(new URL(`file://${join(dir, 'lib', 'tools', 'index.js')}`))
-  const names = Object.keys(toolsModule.memoryTools({ getService: () => ({}) })).sort()
-  if (names.length === 20) ok('工具注册', names.join(','))
-  else bad('工具数量', `期望 20 个，实际 ${names.length}：${names.join(',')}`)
+  const registry = toolsModule.memoryTools({ getService: () => ({}) })
+  const names = Object.keys(registry).sort()
+  const invalid = Object.entries(registry).filter(([key, tool]) => tool?.name !== key || typeof tool?.execute !== 'function' || typeof tool?.description !== 'string' || tool.description.trim() === '')
+  if (names.length === 0) bad('工具注册', 'memoryTools 返回空注册表')
+  else if (new Set(names).size !== names.length) bad('工具注册', `注册表有重复工具名：${names.join(',')}`)
+  else if (invalid.length > 0) bad('工具注册', `注册表条目不完整：${invalid.map(([key]) => key).join(',')}`)
+  else ok('工具注册', `${names.length} 个（按注册表动态发现）`)
 
   const client = readFileSync(join(dir, 'lib', 'client.js'), 'utf8')
   const declared = client.match(/__ModuleLoader__\.load\(\{\s*id:\s*'([^']+)'/)

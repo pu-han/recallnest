@@ -233,11 +233,19 @@ export function renderRestoreResult(value: RestoreResult): string {
             ? '记录没有被软删'
             : value.reason === 'not-invalidated'
                 ? '记录当前没有自动失效或冲突标记'
-                : value.reason === 'expired'
-                    ? '已过墓碑保留期（需要 force=true）'
-                    : value.reason === 'superseded'
-                        ? '已被新版修正（需要 force=true 或先处理新版）'
-                        : value.reason ?? '未知原因';
+                : value.reason === 'tombstoned'
+                    ? '记录处于已删除状态（请用 mode=forgotten 恢复）'
+                    : value.reason === 'quarantined'
+                        ? '记录处于隔离待复核状态，需先解除隔离'
+                        : value.reason === 'candidate'
+                            ? '记录仍是候选，需先在面板批准'
+                            : value.reason === 'expired'
+                                ? (value.mode === 'forgotten'
+                                    ? '已过墓碑保留期（需要 force=true）'
+                                    : '记录已过期（TTL），不属于自动失效恢复范围')
+                                : value.reason === 'superseded'
+                                    ? '已被新版取代，旧版不作为当前版本检索'
+                                    : value.reason ?? '未知原因';
     return `未能${label} ${value.id}：${reason}`;
 }
 export function renderExportResult(value: ExportResult): string {

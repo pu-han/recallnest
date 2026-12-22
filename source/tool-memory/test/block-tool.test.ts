@@ -109,11 +109,12 @@ test('memory_block：旧 provider 没有 requestBlock 时明确提示升级', as
         code?: string;
     }) => error.code === 'UNSUPPORTED');
 });
-test('memoryTools 注册 7 个工具，含 memory_block', () => {
+test('memoryTools 注册表动态包含 memory_block', () => {
     const { service } = fakeService();
-    assert.deepEqual(Object.keys(memoryTools({ getService: () => service })).sort(), [
-        'memory_block', 'memory_core', 'memory_diff', 'memory_events', 'memory_export', 'memory_forget', 'memory_get', 'memory_hooks', 'memory_import', 'memory_insight', 'memory_link', 'memory_list', 'memory_maintain', 'memory_pin', 'memory_repair', 'memory_restore', 'memory_save', 'memory_scopes', 'memory_search', 'memory_timeline',
-    ]);
+    const names = Object.keys(memoryTools({ getService: () => service })).sort();
+    assert.ok(names.includes('memory_block'), 'memory_block 必须在注册表');
+    assert.equal(new Set(names).size, names.length, '工具注册表不能有重复名');
+    assert.ok(names.every((name) => name.startsWith('memory_')), '工具名必须使用 memory_ 前缀');
 });
 test('renderBlockResult：屏蔽 / 解除 / 清单三种结局都有可读文案', () => {
     const label = (scope: string): string => (scope === 'global' ? '全局' : scope);

@@ -312,16 +312,25 @@ const modelReport = () => ({
 async function mountPanel(hooks: ReturnType<typeof makeReact>, state: {
     scopes: unknown[];
     embedServer: unknown;
-}, report = modelReport(), tab = 'data', records: Array<Record<string, unknown>> = []) {
+}, report = modelReport(), tab = 'data', records: Array<Record<string, unknown>> = [], fetchOverride?: (url: string, init?: {
+    body?: string;
+}) => Promise<unknown> | unknown) {
     const globals = globalThis as Record<string, unknown>;
-    globals.fetch = async (url: string) => ({
-        status: 200,
-        json: async () => (String(url).includes('/embed/model')
-            ? { ok: true, value: report }
-            : String(url).includes('/status')
-                ? { ok: true, value: state }
-                : { ok: true, value: { records } }),
-    });
+    globals.fetch = async (url: string, init?: { body?: string }) => {
+        if (typeof fetchOverride === 'function') {
+            const custom = await fetchOverride(String(url), init);
+            if (custom !== undefined)
+                return custom;
+        }
+        return {
+            status: 200,
+            json: async () => (String(url).includes('/embed/model')
+                ? { ok: true, value: report }
+                : String(url).includes('/status')
+                    ? { ok: true, value: state }
+                    : { ok: true, value: { records } }),
+        };
+    };
     const { exports } = await loadBundle();
     const MemoryPanel = (exports.__test as {
         MemoryPanel: (p: Record<string, unknown>) => unknown;
@@ -1057,6 +1066,59 @@ test('maintenance asks before destroying: two-step confirm, and the right reques
     assert.equal(actionCalls().length, 2, `the confirmed click issues the wipe (got ${actionCalls().length})`);
     assert.ok(actionCalls()[1]!.url.endsWith('/data/wipe'), `wipe posts to its route (${actionCalls()[1]!.url})`);
     assert.deepEqual(actionCalls()[1]!.body, { confirm: 'delete' }, 'wipe carries the irreversible-action token');
+});
+test('备份区纯手动：列出备份与恢复/导出/删除；挂载不自动备份，点击删除才发请求', async () => {
+    const { hooks } = await loadBundle();
+    hooks.resetAll();
+    const state = {
+        scopes: [],
+        embedServer: {
+            enabled: true, configured: true, mode: 'managed', endpoint: 'http://127.0.0.1:8078/v1/embeddings', model: 'bge-m3',
+            spawnConfigured: true, owned: true, pid: 7, baseUrl: 'http://127.0.0.1:8078', reachable: true, pendingEmbeds: 0,
+            install: installIdle({ installed: true }),
+            maintenance: { usageBytes: 0, paths: [], storeDir: 'D:/store', records: 0 },
+        },
+    };
+    const backup = { name: 'snapshot-2026-01-01T00-00-00-000Z.jsonl.gz', bytes: 2048, createdAt: 1700000000000 };
+    let backups = [backup];
+    const calls: Array<{ url: string; body: unknown }> = [];
+    const globals = globalThis as Record<string, unknown>;
+    const win = globals.window as { confirm?: () => boolean };
+    const oldConfirm = win.confirm;
+    win.confirm = () => true;
+    try {
+        const tree = await mountPanel(hooks, state, undefined, 'records', [], async (url, init) => {
+            const target = String(url);
+            if (target.includes('/backups/delete')) {
+                calls.push({ url: target, body: init?.body ? JSON.parse(init.body) : undefined });
+                backups = [];
+                return { status: 200, json: async () => ({ ok: true, value: { name: backup.name, deleted: true } }) };
+            }
+            if (target.endsWith('/backups')) {
+                if (init?.body)
+                    calls.push({ url: target, body: JSON.parse(init.body) });
+                return { status: 200, json: async () => ({ ok: true, value: { backups } }) };
+            }
+            return undefined;
+        });
+        const initialText = textOf(tree());
+        assert.ok(initialText.includes('本地备份：纯手动'), '界面要说明备份只手动触发');
+        assert.ok(initialText.includes(backup.name), '应列出本地备份');
+        assert.equal(calls.length, 0, '挂载时不能自动创建备份');
+        const buttons = collect(tree()).filter((node) => node.tag === 'button');
+        assert.ok(buttons.some((node) => node.props?.title === '导出这份本地备份（下载快照文件）'), '应有手动导出备份按钮');
+        const deleteButton = buttons.find((node) => node.props?.title === '删除这份本地备份及其核心块备份');
+        assert.ok(deleteButton, '应有手动删除备份按钮');
+        (deleteButton!.props!.onClick as () => void)();
+        for (let i = 0; i < 6; i++)
+            await Promise.resolve();
+        const deleteCall = calls.find((call) => call.url.endsWith('/backups/delete'));
+        assert.ok(deleteCall, '点击删除后才发删除请求');
+        assert.deepEqual(deleteCall!.body, { name: backup.name });
+    }
+    finally {
+        win.confirm = oldConfirm;
+    }
 });
 test('the installer shows progress while downloading and an error with a retry', async () => {
     const { hooks } = await loadBundle();

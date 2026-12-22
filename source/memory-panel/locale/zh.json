@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "拾忆 · RecallNest",
-    "description": "本地长期记忆：自研 MDK 内核、Episode→Event→Fact 事件图谱、20 个工具、自动召回、显式关系图、审计链与默认 PII 加密，JSONL 落盘 + 本地向量检索。"
+    "description": "本地长期记忆：自研 MDK 内核、Episode→Event→Fact 事件图谱、随包工具与技能、自动召回、显式关系图、审计链与默认 PII 加密，JSONL 落盘 + 本地向量检索。"
   }
 }

@@ -8,7 +8,7 @@ import { PanelAuditLog } from './panel-audit.js';
 import { resolveOptionsForPolicy } from './cognitive/conflict-policy.js';
 import { WORKING_SET_PRIMING_BOOST, WorkingSetStore, workingSetActivation,                      } from './working-set.js';
 import { loadOrCreateKey } from './security.js';
-import { MemoryStore, decodeVec, encodeVec, newId, isDormantRecord, isTombstonedRecord, scopeFileName,                                         } from './store.js';
+import { MemoryStore, decodeVec, encodeVec, newId, isDormantRecord, isQuarantinedRecord, isTombstonedRecord, scopeFileName,                                         } from './store.js';
 import { DocEmbedQueue } from './embed-queue.js';
 import { canonicalWorkspacePath, defaultScopeDescription, isCustomScope, normalizeScopeInput, normalizeScopeKey, projectScopeIdentity, resolveCurrentScopes, scopeKind, scopeTier, writeScopeForDefault, } from './scope.js';
 import { ScopeNames } from './scope-names.js';
@@ -6463,7 +6463,20 @@ export class LocalMemoryService                             {
                                         
                                
                                 
+                                
          ;
+        const now = Date.now();
+        // Do not report success when another lifecycle state keeps the record hidden.
+        if (isTombstonedRecord(record))
+            return { restored: false, reason: 'tombstoned' };
+        if (isQuarantinedRecord(record))
+            return { restored: false, reason: 'quarantined' };
+        if (record.candidate === true)
+            return { restored: false, reason: 'candidate' };
+        if (record.expiredAt !== undefined && record.expiredAt < now)
+            return { restored: false, reason: 'expired' };
+        if (this.supersededIds([located.store.scope]).includes(id))
+            return { restored: false, reason: 'superseded' };
         const hasValidity = typeof record.validUntil === 'number';
         const hasConflict = Array.isArray(record.conflictWith) && record.conflictWith.length > 0;
         if (!hasValidity && !hasConflict)
@@ -6473,7 +6486,7 @@ export class LocalMemoryService                             {
         delete next.conflictWith;
         delete next.conflictConfidence;
         delete next.dormantAt;
-        next.restoredAt = Date.now();
+        next.restoredAt = now;
         located.store.insert(next);
         this.ledger.append('restore', id, located.store.scope);
         this.store.scheduleFlush();
@@ -7610,15 +7623,21 @@ export class LocalMemoryService                             {
         catch (error) { noteError("source/memory-local/src/index.ts", error); }
         return { name, bytes: result.bytes, records: result.records };
     }
+            resolveBackup(name        )   
+                     
+                     
+      {
+        const base = basename(String(name ?? ''));
+        if (base === '' || base !== name || !/^[\w.\-]+\.jsonl(\.gz)?$/.test(base))
+            throw memoryError('BACKUP_NAME_INVALID', `备份文件名非法：${String(name)}`);
+        return { base, file: join(this.backupDir, base) };
+    }
     restoreBackup(name        )   
                          
                         
       {
-        const base = basename(String(name ?? ''));
-        if (base === '' || base !== name || !/^[\w.\-]+\.jsonl(\.gz)?$/.test(base)) {
-            throw memoryError('BACKUP_NAME_INVALID', `备份文件名非法：${String(name)}`);
-        }
-        const result = this.restoreStore(join(this.backupDir, base));
+        const { base, file } = this.resolveBackup(name);
+        const result = this.restoreStore(file);
         const stamp = base.replace(/^snapshot-/, '').replace(/\.jsonl(\.gz)?$/, '');
         const corePath = join(this.backupDir, `core-${stamp}.json`);
         try {
@@ -7627,6 +7646,32 @@ export class LocalMemoryService                             {
         }
         catch (error) { noteError("source/memory-local/src/index.ts", error); }
         return result;
+    }
+    readBackup(name        )   
+                     
+                      
+                     
+      {
+        const { base, file } = this.resolveBackup(name);
+        if (!existsSync(file))
+            throw memoryError('BACKUP_NOT_FOUND', `备份不存在：${base}`);
+        const data = readFileSync(file);
+        return { name: base, bytes: data.length, data };
+    }
+    deleteBackup(name        )   
+                     
+                         
+                        
+      {
+        const { base, file } = this.resolveBackup(name);
+        if (!existsSync(file))
+            return { name: base, deleted: false, reason: 'not-found' };
+        rmSync(file, { force: true });
+        if (base.startsWith('snapshot-')) {
+            const stamp = base.replace(/^snapshot-/, '').replace(/\.jsonl(\.gz)?$/, '');
+            rmSync(join(this.backupDir, `core-${stamp}.json`), { force: true });
+        }
+        return { name: base, deleted: true };
     }
     snapshotStore(file        , opts   
                                
