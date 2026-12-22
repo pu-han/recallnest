@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 全功能验收：全量测试 → 单包构建 → 安装验证 → 面板 API 冒烟 → 向量后端实测 → 真实向量检索基线 → 双过程 A/B 门禁。
+ * 全功能验收：全量测试 → 单包构建 → 安装验证 → 面板 API 冒烟 → 三档能力矩阵 → 向量后端实测 → 真实向量检索基线 → 双过程 A/B 门禁。
  * 用临时目录，不碰真实记忆库、不下载东西；任一失败退出码非 0。
  * 用法：npm run verify:all
  */
@@ -72,6 +72,15 @@ function stepBuild() {
   const ok = result.status === 0 && output.includes('BUILD OK')
   const line = /built ([^:]+): (\d+) files, ([^\n]+) ->/u.exec(output)
   report('build', '单包构建', ok ? 'PASS' : 'FAIL', line === null ? (ok ? 'BUILD OK' : output.trim().split('\n').slice(-3).join(' / ')) : `${line[2]} 文件 / ${line[3].trim()}`)
+  return ok
+}
+
+function stepTierEval() {
+  const result = run(['--experimental-strip-types', 'tools/eval/tier-matrix.mjs', '--check', '--quiet'], { timeoutMs: 180_000 })
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+  const ok = result.status === 0
+  report('tier-matrix', '三档对照评测矩阵', ok ? 'PASS' : 'FAIL',
+    ok ? 'minimal / local / full 模式、零调用边界与质量基线通过' : output.trim().split('\n').slice(-4).join(' / '))
   return ok
 }
 
@@ -231,6 +240,7 @@ async function main() {
   } else {
     report('panel', '面板 API 冒烟', 'SKIP', '构建失败，产物无法加载')
   }
+  ok = stepTierEval() && ok
   ok = (await stepVector()) && ok
   rmSync(OUT, { recursive: true, force: true })
 

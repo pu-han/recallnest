@@ -115,6 +115,10 @@ jobs:
           DSH_MEMORY_VERIFY_REQUIRE_VECTOR: '1'
         run: npm run verify:all
 
+      # 三档能力矩阵（确定性合成向量 + stub LLM，不联网）：模式、零调用边界与质量基线。
+      - name: 三档能力矩阵（eval:tier）
+        run: npm run eval:tier -- --quiet
+
       # 图增强多跳评测（纯本地、秒级）：桥接召回与无关记录设基线门禁。
       - name: 图增强多跳评测（eval:graph --check）
         run: npm run eval:graph -- --check

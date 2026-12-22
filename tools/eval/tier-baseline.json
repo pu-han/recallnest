@@ -1,0 +1,27 @@
+{
+  "name": "tier-matrix-synthetic-v1",
+  "k": 5,
+  "embedding": {
+    "kind": "synthetic-hash",
+    "dims": 256
+  },
+  "llm": {
+    "mode": "deterministic-stub"
+  },
+  "maxLossVsMinimal": 0.05,
+  "minLlmCallsFull": 1,
+  "tiers": {
+    "minimal": {
+      "minRecallAtK": 0.8,
+      "minMrr": 0.65
+    },
+    "local": {
+      "minRecallAtK": 0.8,
+      "minMrr": 0.65
+    },
+    "full": {
+      "minRecallAtK": 0.8,
+      "minMrr": 0.65
+    }
+  }
+}
