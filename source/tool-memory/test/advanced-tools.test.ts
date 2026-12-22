@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LocalMemoryService } from '../../memory-local/src/index.ts';
 import { memoryEventsTool, memoryExportTool, memoryImportTool, memoryRestoreTool } from '../src/index.ts';
 import { renderEventsResult, renderExportResult, renderImportResult, renderRestoreResult } from '../src/render.ts';
 const dirs: string[] = [];
@@ -52,6 +53,38 @@ test('memory_events：只返回当前会话可读的时序/事件图，并尊重
     assert.deepEqual(graphPage.facts.map((fact) => fact.id), ['e2']);
     assert.equal(graphPage.totalMatched, 2);
     assert.equal(graphPage.hasMore, false);
+});
+test('memory_events：优先使用服务层可见事件图，不再调用 100k list', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-memory-events-view-'));
+    dirs.push(dir);
+    const svc = new LocalMemoryService({
+        storeDir: dir, scopes: { global: true, project: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    const viewAgent = { session: { header: { id: 's1', cwd: 'D:/w' } } };
+    try {
+        await svc.save({ scope: 'global', kind: 'fact', content: '服务层可见事件', eventAt: 1000 });
+        await svc.save({ scope: 'project:D:/w', kind: 'fact', content: '服务层隐藏事件', eventAt: 2000 });
+        svc.setSessionVisibility('s1', { level: 'absolute', scopes: [{ scope: 'global' }] });
+        (svc as unknown as { list: () => Promise<never> }).list = async () => {
+            throw new Error('memory_events must use eventGraphView instead of list');
+        };
+        const tool = memoryEventsTool({ getService: () => svc as never });
+        const result = await tool.execute({
+            scopes: ['global', 'project:D:/w'],
+            description: '查事件',
+        }, { agent: viewAgent });
+        assert.equal(result.facts.length, 1);
+        assert.equal(result.facts[0]?.content, '服务层可见事件');
+        assert.equal(result.totalFacts, 1);
+        assert.equal(result.visibleFacts, 1);
+        svc.flushSync();
+    }
+    catch (error) {
+        svc.flushSync();
+        throw error;
+    }
 });
 test('memory_restore：validity 撤销失效、forgotten 恢复软删，并要求写权限', async () => {
     const record = { id: 'abcdef12-3456-7890-abcd-ef1234567890', scope: 'global', kind: 'fact', content: '待恢复' };

@@ -149,3 +149,40 @@ test('事件图持久化快照：重启后复用；未刷盘的脏状态不读�
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('事件图可见视图：与 list 使用相同的会话可见性与生命周期过滤', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-eventgraph-view-'));
+    const svc = new LocalMemoryService({
+        storeDir: dir, scopes: { global: true, project: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+        cognitive: { arbiter: { enabled: false } },
+    });
+    const agent = { session: { header: { id: 's1', cwd: 'D:/w' } } };
+    try {
+        const globalRecord = await svc.save({ scope: 'global', kind: 'fact', content: '全局可见事件', eventAt: 1000 });
+        await svc.save({ scope: 'project:D:/w', kind: 'fact', content: '项目隐藏事件', eventAt: 2000 });
+        svc.setSessionVisibility('s1', { level: 'absolute', scopes: [{ scope: 'global' }] });
+        const view = svc.eventGraphView({
+            scopes: ['global', 'project:D:/w'],
+            agent,
+            includeExpired: true,
+            includeSuperseded: true,
+            includeDormant: true,
+        });
+        assert.equal(view.total, 1);
+        assert.equal(view.visible, 1);
+        assert.deepEqual(view.graph.facts.map((fact) => fact.content), ['全局可见事件']);
+        await svc.requestBlock(agent, { id: globalRecord.id, level: 'session', reason: '测试降噪' });
+        const blockedView = svc.eventGraphView({
+            scopes: ['global', 'project:D:/w'],
+            agent,
+            includeExpired: true,
+            includeSuperseded: true,
+            includeDormant: true,
+        });
+        assert.equal(blockedView.total, 0, '会话级 block 必须从可见事件图中移除');
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

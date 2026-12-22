@@ -259,6 +259,9 @@ export class CordisMemoryService extends Service {
     eventGraph(scopes?: Parameters<LocalMemoryService['eventGraph']>[0]): ReturnType<LocalMemoryService['eventGraph']> {
         return this.impl.eventGraph(scopes);
     }
+    eventGraphView(input?: Parameters<LocalMemoryService['eventGraphView']>[0]): ReturnType<LocalMemoryService['eventGraphView']> {
+        return this.impl.eventGraphView(input);
+    }
     eventTimeline(query?: Parameters<LocalMemoryService['eventTimeline']>[0]): ReturnType<LocalMemoryService['eventTimeline']> {
         return this.impl.eventTimeline(query);
     }

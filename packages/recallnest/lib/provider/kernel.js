@@ -11,7 +11,7 @@ export { replayPriority, selectReplayBatch, DEFAULT_REPLAY_WEIGHTS,             
 
 export { calibrationReport, evaluateTuningOutcome,                                                                                                                      } from './cognitive/metacognition.js';
 
-export { buildEventGraph, queryEventTimeline, queryEventTimelinePage, causalDescendants, isTemporallyValid,                                                                                                                                        } from './cognitive/event-graph.js';
+export { buildEventGraph, subgraphOfEventGraph, queryEventTimeline, queryEventTimelinePage, causalDescendants, isTemporallyValid,                                                                                                                                        } from './cognitive/event-graph.js';
 
 export { findRepeatedPatterns, analogousEpisodes,                                                                        } from './cognitive/abstraction.js';
 

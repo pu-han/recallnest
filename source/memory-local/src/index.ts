@@ -7742,6 +7742,68 @@ export class LocalMemoryService implements MemoryServiceApi {
             return false;
         }
     }
+    eventGraphView(input: {
+        scopes?: MemoryScope[];
+        agent?: unknown;
+        includeExpired?: boolean;
+        includeSuperseded?: boolean;
+        includeDormant?: boolean;
+        includeTombstoned?: boolean;
+        includeCandidates?: boolean;
+    } = {}): {
+        graph: EventGraph;
+        total: number;
+        visible: number;
+    } {
+        this.discoverScopes();
+        const wanted = input.scopes === undefined
+            ? this.store.allScopes().map((store) => store.scope)
+            : input.scopes.map((scope) => this.canonicalScope(scope));
+        const archivedScopes = this.archivedScopeKeys();
+        const stores: ScopeStore[] = [];
+        const seen = new Set<MemoryScope>();
+        for (const scope of wanted) {
+            if (seen.has(scope))
+                continue;
+            seen.add(scope);
+            if (archivedScopes.has(scope))
+                continue;
+            const store = this.store.peek(scope);
+            if (store !== undefined)
+                stores.push(store);
+        }
+        const visibleFilter = input.agent !== undefined ? this.visibilityFilterFor(input.agent) : undefined;
+        const blockedFilter = this.blockFilter({
+            ...(input.agent !== undefined ? { agent: input.agent } : {}),
+            ...(input.scopes !== undefined ? { scopes: wanted } : {}),
+        });
+        const retired = input.includeSuperseded === true ? new Set<string>() : new Set(this.supersededIds(wanted));
+        const now = Date.now();
+        const records: MemoryRecord[] = [];
+        for (const store of stores) {
+            for (const record of store.records.values()) {
+                if (retired.has(record.id))
+                    continue;
+                if (input.includeExpired !== true && record.expiredAt !== undefined && record.expiredAt < now)
+                    continue;
+                if (!isRecordVisible(record, {
+                    includeDormant: input.includeDormant === true,
+                    includeTombstoned: input.includeTombstoned === true,
+                    includeExpired: input.includeExpired === true,
+                    includeCandidates: input.includeCandidates === true,
+                    now,
+                }))
+                    continue;
+                if (visibleFilter !== undefined && !visibleFilter(record.scope, record.kind))
+                    continue;
+                if (blockedFilter !== undefined && blockedFilter({ id: record.id, scope: record.scope }))
+                    continue;
+                records.push(record);
+            }
+        }
+        const graph = buildEventGraph(records);
+        return { graph, total: records.length, visible: graph.facts.length };
+    }
     eventTimeline(query: {
         scopes?: MemoryScope[];
         episodeId?: string;

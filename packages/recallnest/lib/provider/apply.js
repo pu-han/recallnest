@@ -259,6 +259,9 @@ export class CordisMemoryService extends Service {
     eventGraph(scopes                                                  )                                               {
         return this.impl.eventGraph(scopes);
     }
+    eventGraphView(input                                                      )                                                   {
+        return this.impl.eventGraphView(input);
+    }
     eventTimeline(query                                                     )                                                  {
         return this.impl.eventTimeline(query);
     }

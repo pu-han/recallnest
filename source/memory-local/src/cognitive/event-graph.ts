@@ -102,6 +102,37 @@ export function buildEventGraph(records: readonly EventGraphRecord[]): EventGrap
         causalEdges,
     };
 }
+export function subgraphOfEventGraph(facts: readonly EventGraphFact[]): EventGraph {
+    const selected = [...facts];
+    const ids = new Set(selected.map((fact) => fact.id));
+    const episodes = new Map<string, EventGraphEpisode>();
+    for (const fact of selected) {
+        if (fact.episodeId === undefined)
+            continue;
+        const time = fact.eventAt ?? fact.validFrom ?? fact.recordedAt;
+        const episode = episodes.get(fact.episodeId) ?? {
+            id: fact.episodeId, factIds: [], eventIds: [], startAt: time, endAt: time,
+        };
+        episode.factIds.push(fact.id);
+        if (fact.eventAt !== undefined)
+            episode.eventIds.push(fact.id);
+        episode.startAt = Math.min(episode.startAt, time);
+        episode.endAt = Math.max(episode.endAt, time);
+        episodes.set(fact.episodeId, episode);
+    }
+    const causalEdges: EventGraphCausalEdge[] = [];
+    for (const fact of selected) {
+        for (const cause of fact.causes) {
+            if (ids.has(cause) && cause !== fact.id)
+                causalEdges.push({ from: cause, to: fact.id });
+        }
+    }
+    return {
+        facts: selected,
+        episodes: [...episodes.values()].sort((a, b) => a.startAt - b.startAt || a.id.localeCompare(b.id)),
+        causalEdges,
+    };
+}
 export function isTemporallyValid(fact: Pick<EventGraphFact, 'validFrom' | 'validUntil'>, at: number): boolean {
     if (fact.validFrom !== undefined && at < fact.validFrom)
         return false;

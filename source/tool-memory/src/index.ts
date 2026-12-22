@@ -1,4 +1,4 @@
-import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimelinePage, resolveScopeRef, type EventGraph, type EventGraphFact, type EventGraphRecord, type SearchDiagnostics, type SearchTrace } from '../../memory-local/src/kernel.ts';
+import { buildEventGraph, canonicalWorkspacePath, defaultScopeDescription, estimateCoverage, isAbsoluteWorkspacePath, normalizeScopeInput, noteError, queryEventTimelinePage, resolveScopeRef, subgraphOfEventGraph, type EventGraph, type EventGraphFact, type EventGraphRecord, type SearchDiagnostics, type SearchTrace } from '../../memory-local/src/kernel.ts';
 import type { MemoryScope } from 'dsh-memory';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -156,6 +156,19 @@ export interface MemoryToolService {
         activation?: Record<string, number>;
         trace?: SearchTrace;
     }>>;
+    eventGraphView?(input: {
+        scopes?: MemoryScope[];
+        agent?: unknown;
+        includeExpired?: boolean;
+        includeSuperseded?: boolean;
+        includeDormant?: boolean;
+        includeTombstoned?: boolean;
+        includeCandidates?: boolean;
+    }): {
+        graph: EventGraph;
+        total: number;
+        visible: number;
+    };
     forget(input: unknown): Promise<{
         removed: number;
         ids: string[];
@@ -2825,53 +2838,62 @@ export function memoryEventsTool(opts: MemoryToolsOptions): ToolSpec<EventsArgs,
                 };
             }
             try {
-                const raw = await service.list({
-                    scopes,
-                    limit: 100000,
-                    includeExpired: true,
-                    includeSuperseded: true,
-                    includeDormant: true,
-                    ...(agent !== undefined ? { agent } : {}),
-                });
-                const decide = decisionMaker(service, agent);
-                const policy = visibilityPolicy(service, agent);
-                const visible = raw.filter((record) => {
-                    if (!recordAllowed(decide, policy, record.scope, record.kind))
-                        return false;
-                    if (agent !== undefined && typeof service.isRecordBlocked === 'function') {
-                        try {
-                            if (service.isRecordBlocked(agent, { id: record.id, scope: record.scope }))
-                                return false;
+                let visibleGraph: EventGraph;
+                let totalFacts: number;
+                if (typeof service.eventGraphView === 'function') {
+                    const view = await service.eventGraphView({
+                        scopes: scopes as MemoryScope[],
+                        ...(agent !== undefined ? { agent } : {}),
+                        includeExpired: true,
+                        includeSuperseded: true,
+                        includeDormant: true,
+                    });
+                    visibleGraph = view.graph;
+                    totalFacts = view.total;
+                }
+                else {
+                    const raw = await service.list({
+                        scopes,
+                        limit: 100000,
+                        includeExpired: true,
+                        includeSuperseded: true,
+                        includeDormant: true,
+                        ...(agent !== undefined ? { agent } : {}),
+                    });
+                    const decide = decisionMaker(service, agent);
+                    const policy = visibilityPolicy(service, agent);
+                    const visible = raw.filter((record) => {
+                        if (!recordAllowed(decide, policy, record.scope, record.kind))
+                            return false;
+                        if (agent !== undefined && typeof service.isRecordBlocked === 'function') {
+                            try {
+                                if (service.isRecordBlocked(agent, { id: record.id, scope: record.scope }))
+                                    return false;
+                            }
+                            catch (error) { noteError('source/tool-memory/src/index.ts:memory_events-block', error); }
                         }
-                        catch (error) { noteError('source/tool-memory/src/index.ts:memory_events-block', error); }
-                    }
-                    return true;
-                });
+                        return true;
+                    });
+                    visibleGraph = buildEventGraph(visible as unknown as EventGraphRecord[]);
+                    totalFacts = raw.length;
+                }
                 const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 100;
                 const limit = Math.min(500, Math.max(1, rawLimit));
                 const rawOffset = typeof args.offset === 'number' && Number.isFinite(args.offset) ? Math.floor(args.offset) : 0;
                 const offset = Math.max(0, rawOffset);
                 if (action === 'graph') {
-                    const eventRecords = visible
-                        .filter((record) => typeof record.id === 'string' && record.id !== '')
-                        .map((record) => record as unknown as EventGraphRecord);
-                    const timeOfRecord = (record: EventGraphRecord): number => {
-                        const eventAt = typeof record.eventAt === 'number' && Number.isFinite(record.eventAt) ? record.eventAt : undefined;
-                        const validFrom = typeof record.validFrom === 'number' && Number.isFinite(record.validFrom) ? record.validFrom : undefined;
-                        const createdAt = typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) ? record.createdAt : undefined;
-                        return eventAt ?? validFrom ?? createdAt ?? 0;
-                    };
-                    const sorted = [...eventRecords].sort((a, b) => timeOfRecord(a) - timeOfRecord(b) || a.id!.localeCompare(b.id!));
+                    const eventTime = (fact: EventGraphFact): number => fact.eventAt ?? fact.validFrom ?? fact.recordedAt;
+                    const sorted = [...visibleGraph.facts].sort((a, b) => eventTime(a) - eventTime(b) || a.id.localeCompare(b.id));
                     const limited = sorted.slice(offset, offset + limit);
-                    const limitedGraph = buildEventGraph(limited);
+                    const limitedGraph = subgraphOfEventGraph(limited);
                     const hasMore = offset + limited.length < sorted.length;
                     return {
                         action,
                         facts: limitedGraph.facts,
                         episodes: limitedGraph.episodes,
                         causalEdges: limitedGraph.causalEdges,
-                        totalFacts: raw.length,
-                        visibleFacts: eventRecords.length,
+                        totalFacts,
+                        visibleFacts: visibleGraph.facts.length,
                         totalMatched: sorted.length,
                         offset,
                         limit,
@@ -2879,7 +2901,6 @@ export function memoryEventsTool(opts: MemoryToolsOptions): ToolSpec<EventsArgs,
                         ...(hasMore ? { nextOffset: offset + limit, truncated: true } : {}),
                     };
                 }
-                const visibleGraph = buildEventGraph(visible as unknown as EventGraphRecord[]);
                 const query: Parameters<typeof queryEventTimelinePage>[1] = { limit, offset };
                 if (typeof args.episodeId === 'string' && args.episodeId.trim() !== '')
                     query.episodeId = args.episodeId.trim();
@@ -2895,7 +2916,7 @@ export function memoryEventsTool(opts: MemoryToolsOptions): ToolSpec<EventsArgs,
                 return {
                     action,
                     facts: page.facts,
-                    totalFacts: raw.length,
+                    totalFacts,
                     visibleFacts: visibleGraph.facts.length,
                     totalMatched: page.total,
                     offset: page.offset,
