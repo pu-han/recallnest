@@ -1420,6 +1420,12 @@ async function handle(ctx, routePath, req, res) {
             writeJson(res, { ok: true, value: memory.injectSettings() });
             return;
         }
+        if (method === 'GET' && path === '/llm/models') {
+            if (typeof memory.llmCatalog !== 'function')
+                throw new ApiError(501, 'NOT_SUPPORTED', 'provider 未提供宿主 LLM 模型目录接口（请升级 @pu-han/recallnest）');
+            writeJson(res, { ok: true, value: await memory.llmCatalog() });
+            return;
+        }
         if (method === 'POST' && path === '/settings') {
             if (typeof memory.updateInjectSettings !== 'function')
                 throw new ApiError(501, 'NOT_SUPPORTED', 'provider 未提供注入设置接口（请升级 @pu-han/recallnest）');

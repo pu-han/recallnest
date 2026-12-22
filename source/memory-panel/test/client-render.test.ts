@@ -1177,6 +1177,17 @@ test('设置标签页:读取注入设置、渲染各组开关并能保存', asyn
     }) => {
         const u = String(url);
         calls.push({ url: u, method: init?.method, body: init?.body });
+        if (u.includes('/llm/models')) {
+            return { status: 200, json: async () => ({ ok: true, value: {
+                available: true,
+                providers: [{ id: 'host', name: 'Host' }, { id: 'third', name: 'Third' }],
+                models: { host: [{ id: 'm1', name: 'M1' }], third: [{ id: 'm2', name: 'M2' }] },
+                current: { provider: 'host', model: 'm1' },
+                active: { provider: 'host', model: 'm1', source: 'current' },
+                selection: { mode: 'current', provider: '', model: '' },
+                errors: [],
+            } }) };
+        }
         if (u.includes('/settings')) {
             if (init?.method === 'POST') {
                 posted = JSON.parse(String(init.body));
@@ -1213,6 +1224,8 @@ test('设置标签页:读取注入设置、渲染各组开关并能保存', asyn
     for (const label of ['LLM 模型选择', '每轮召回', '印象形态', '会话摘要', '记忆使用策略', '硬性规则', '轮末提醒', '检索 · 图增强']) {
         assert.ok(text.includes(label), `设置页应显示「${label}」`);
     }
+    assert.ok(text.includes('当前有效路由：host/m1'), '设置页展示宿主模型目录的当前有效路由');
+    assert.ok(text.includes('Host (host)'), '设置页的 provider 选择来自宿主模型目录');
     assert.equal(collect(current).some((n) => n.tag === 'button' && textOf(n).trim() === '保存设置'), false);
     const firstSwitch = collect(current).find((n) => n.tag === 'button' && n.props?.role === 'switch');
     assert.ok(firstSwitch, '设置页用开关按钮');

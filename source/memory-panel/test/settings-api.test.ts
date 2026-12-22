@@ -48,6 +48,23 @@ test('面板 /settings:GET 返回默认设置', async () => {
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('面板 /llm/models:返回宿主 provider/model 目录与当前路由', async () => {
+    const catalog = {
+        available: true,
+        providers: [{ id: 'host', name: 'Host' }, { id: 'third', name: 'Third' }],
+        models: { host: [{ id: 'm1', name: 'M1' }], third: [{ id: 'm2', name: 'M2' }] },
+        current: { provider: 'host', model: 'm1' },
+        active: { provider: 'third', model: 'm2', source: 'selected' },
+        selection: { mode: 'selected', provider: 'third', model: 'm2' },
+        errors: [],
+    };
+    const res = fakeRes();
+    await handleRequest(ctxWith({ store: {}, llmCatalog: async () => catalog }), ROUTE, get(`${ROUTE}/llm/models`), res);
+    assert.equal(res.out.status, 200);
+    assert.deepEqual(res.out.body.value, catalog);
+    assert.equal(res.out.body.value.active.source, 'selected');
+    assert.equal(res.out.body.value.selection.provider, 'third');
+});
 test('面板 /settings:POST 合并补丁、夹紧越界值,并持久化', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-memory-panel-settings-'));
     const svc = new LocalMemoryService({ storeDir: dir, scopes: { global: true, project: true } });

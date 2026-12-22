@@ -119,6 +119,155 @@ export class CordisMemoryService extends Service {
         }
         catch (error) { noteError("source/memory-local/src/apply.ts", error); }
     }
+    private hostLlmSelection(): {
+        provider: string;
+        model: string;
+    } | undefined {
+        try {
+            const agents = this.ctx.get('agents') as {
+                currentInitiator?: () => {
+                    model?: {
+                        current?: () => {
+                            provider?: unknown;
+                            model?: unknown;
+                        } | undefined;
+                    } | undefined;
+                } | undefined;
+            } | undefined;
+            const current = agents?.currentInitiator?.()?.model?.current?.();
+            if (typeof current?.provider === 'string' && typeof current?.model === 'string')
+                return { provider: current.provider, model: current.model };
+        }
+        catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
+        try {
+            const selection = (this.ctx.get('agentDefaultModel') as {
+                currentSelection?: () => {
+                    provider?: unknown;
+                    model?: unknown;
+                } | undefined;
+            } | undefined)?.currentSelection?.();
+            if (typeof selection?.provider === 'string' && typeof selection?.model === 'string')
+                return { provider: selection.provider, model: selection.model };
+        }
+        catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
+        return undefined;
+    }
+    async llmCatalog(): Promise<{
+        available: boolean;
+        providers: Array<{
+            id: string;
+            name: string;
+        }>;
+        models: Record<string, Array<{
+            id: string;
+            name: string;
+            description?: string;
+        }>>;
+        current?: {
+            provider: string;
+            model: string;
+        };
+        active?: {
+            provider: string;
+            model: string;
+            source: 'current' | 'selected';
+        };
+        selection: {
+            mode: 'current' | 'selected';
+            provider: string;
+            model: string;
+        };
+        errors: Array<{
+            provider: string;
+            message: string;
+        }>;
+    }> {
+        const errors: Array<{
+            provider: string;
+            message: string;
+        }> = [];
+        const selection = this.impl.injectSettings().llm;
+        const current = this.hostLlmSelection();
+        const active = resolveLlmRoute(selection, () => current);
+        const llm = this.ctx.get('llm') as {
+            listProviders?: () => unknown;
+            listModels?: (provider: string) => unknown;
+        } | undefined;
+        const providers: Array<{
+            id: string;
+            name: string;
+        }> = [];
+        const models: Record<string, Array<{
+            id: string;
+            name: string;
+            description?: string;
+        }>> = {};
+        if (llm === undefined)
+            return { available: false, providers, models, selection, errors };
+        if (typeof llm.listProviders === 'function') {
+            try {
+                const rawProviders = await Promise.resolve(llm.listProviders());
+                if (Array.isArray(rawProviders)) {
+                    for (const raw of rawProviders) {
+                        if (raw === null || typeof raw !== 'object')
+                            continue;
+                        const id = (raw as { id?: unknown }).id;
+                        if (typeof id !== 'string' || id === '')
+                            continue;
+                        const name = (raw as { name?: unknown }).name;
+                        providers.push({ id, name: typeof name === 'string' && name !== '' ? name : id });
+                    }
+                }
+            }
+            catch (error) {
+                errors.push({ provider: '', message: String((error as { message?: unknown })?.message ?? error) });
+            }
+        }
+        for (const provider of providers) {
+            if (typeof llm.listModels !== 'function') {
+                models[provider.id] = [];
+                continue;
+            }
+            try {
+                const rawModels = await Promise.resolve(llm.listModels(provider.id));
+                const list: Array<{
+                    id: string;
+                    name: string;
+                    description?: string;
+                }> = [];
+                if (Array.isArray(rawModels)) {
+                    for (const raw of rawModels) {
+                        if (raw === null || typeof raw !== 'object')
+                            continue;
+                        const id = (raw as { id?: unknown }).id;
+                        if (typeof id !== 'string' || id === '')
+                            continue;
+                        const name = (raw as { name?: unknown }).name;
+                        const description = (raw as { description?: unknown }).description;
+                        list.push({
+                            id,
+                            name: typeof name === 'string' && name !== '' ? name : id,
+                            ...(typeof description === 'string' && description !== '' ? { description } : {}),
+                        });
+                    }
+                }
+                models[provider.id] = list;
+            }
+            catch (error) {
+                models[provider.id] = [];
+                errors.push({ provider: provider.id, message: String((error as { message?: unknown })?.message ?? error) });
+            }
+        }
+        return {
+            available: true,
+            providers,
+            models,
+            ...(current !== undefined ? { current } : {}),
+            ...(active !== undefined ? { active } : {}),
+            selection,
+            errors,
+        };
+    }
     private attachRerank(ctx: Context, config: MemoryLocalConfig): void {
         const llmCfg = config.retrieval?.llm;
         const llm = ctx.get('llm') as {
@@ -128,46 +277,12 @@ export class CordisMemoryService extends Service {
             }>;
             listProviders?: () => unknown;
         } | undefined;
-        // 当前会话优先，没有发起者时退回宿主默认模型。
-        const currentHostSelection = (): {
-            provider: string;
-            model: string;
-        } | undefined => {
-            try {
-                const agents = ctx.get('agents') as {
-                    currentInitiator?: () => {
-                        model?: {
-                            current?: () => {
-                                provider?: unknown;
-                                model?: unknown;
-                            } | undefined;
-                        } | undefined;
-                    } | undefined;
-                } | undefined;
-                const current = agents?.currentInitiator?.()?.model?.current?.();
-                if (typeof current?.provider === 'string' && typeof current?.model === 'string')
-                    return { provider: current.provider, model: current.model };
-            }
-            catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
-            try {
-                const selection = (ctx.get('agentDefaultModel') as {
-                    currentSelection?: () => {
-                        provider?: unknown;
-                        model?: unknown;
-                    } | undefined;
-                } | undefined)?.currentSelection?.();
-                if (typeof selection?.provider === 'string' && typeof selection?.model === 'string')
-                    return { provider: selection.provider, model: selection.model };
-            }
-            catch (error) { noteError("source/memory-local/src/apply.ts:model", error); }
-            return undefined;
-        };
         const resolveMemorySelection = (): {
             provider: string;
             model: string;
             source: 'current' | 'selected';
         } | undefined => {
-            return resolveLlmRoute(this.impl.injectSettings().llm, currentHostSelection);
+            return resolveLlmRoute(this.impl.injectSettings().llm, () => this.hostLlmSelection());
         };
         this.impl.setLlmCapabilityProvider(() => {
             if (!llm?.stream)

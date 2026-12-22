@@ -2874,6 +2874,51 @@ window.__ModuleLoader__.load({
                 ],
             },
         ];
+        function settingsGroupsWithModels(catalog, settings) {
+            if (!catalog || !Array.isArray(catalog.providers) || catalog.providers.length === 0)
+                return SETTINGS_GROUPS;
+            const providers = catalog.providers.filter((provider) => provider && typeof provider.id === 'string' && provider.id !== '');
+            if (providers.length === 0)
+                return SETTINGS_GROUPS;
+            const current = settings && settings.llm && typeof settings.llm === 'object' ? settings.llm : {};
+            const providerId = typeof current.provider === 'string' ? current.provider : '';
+            const modelId = typeof current.model === 'string' ? current.model : '';
+            const providerOptions = [{ value: '', label: '— 不指定（使用当前会话模型）—' }, ...providers.map((provider) => ({
+                value: provider.id,
+                label: typeof provider.name === 'string' && provider.name !== '' ? `${provider.name} (${provider.id})` : provider.id,
+            }))];
+            if (providerId !== '' && !providerOptions.some((option) => option.value === providerId))
+                providerOptions.push({ value: providerId, label: providerId });
+            const modelList = catalog.models && Array.isArray(catalog.models[providerId]) ? catalog.models[providerId] : [];
+            const modelOptions = [{ value: '', label: providerId === '' ? '先选择 provider' : '— 不指定 —' }, ...modelList.map((model) => ({
+                value: model.id,
+                label: typeof model.name === 'string' && model.name !== '' ? `${model.name} (${model.id})` : model.id,
+            }))];
+            if (modelId !== '' && !modelOptions.some((option) => option.value === modelId))
+                modelOptions.push({ value: modelId, label: modelId });
+            const activeText = catalog.active && typeof catalog.active.provider === 'string' && typeof catalog.active.model === 'string'
+                ? `当前有效路由：${catalog.active.provider}/${catalog.active.model}（${catalog.active.source === 'selected' ? '指定模型' : '当前会话模型'}）。`
+                : '';
+            const errors = Array.isArray(catalog.errors) && catalog.errors.length > 0
+                ? `有 provider 模型目录读取失败：${catalog.errors.map((entry) => entry && typeof entry.message === 'string' ? entry.message : '未知错误').slice(0, 2).join('；')}`
+                : '';
+            return SETTINGS_GROUPS.map((group) => {
+                if (group.key !== 'llm')
+                    return group;
+                const fields = group.fields.map((field) => {
+                    if (field.k === 'provider')
+                        return { ...field, type: 'select', options: providerOptions };
+                    if (field.k === 'model' && modelList.length > 0)
+                        return { ...field, type: 'select', options: modelOptions };
+                    return field;
+                });
+                return {
+                    ...group,
+                    fields,
+                    desc: `${group.desc}${activeText ? ` ${activeText}` : ''}${errors ? ` ${errors}` : ''}`,
+                };
+            });
+        }
         function AutoRecallTagsEditor({ tags, onSave }) {
             const [text, setText] = React.useState((tags ?? []).join('\n'));
             return h('div', { className: 'autorecall' }, h('div', { className: 'hint' }, '每行一个额外标签。记忆库里已有的标签会自动并入（可关）；', '可见文本命中任一个就触发召回，工具失败时始终用 description 检索。'), h('textarea', {
@@ -3245,8 +3290,10 @@ window.__ModuleLoader__.load({
             const [notice, setNotice] = React.useState('');
             const [rulesCount, setRulesCount] = React.useState(null);
             const [dataNotice, setDataNotice] = React.useState('');
+            const [llmCatalog, setLlmCatalog] = React.useState(null);
             React.useEffect(() => {
                 api('settings').then(setSettings).catch((e) => setError(String(e.message || e)));
+                api('llm/models').then(setLlmCatalog).catch(() => setLlmCatalog(null));
                 api('status')
                     .then((status) => setRulesCount(status && status.rules ? status.rules : null))
                     .catch(() => setRulesCount(null));
@@ -3322,7 +3369,8 @@ window.__ModuleLoader__.load({
             };
             if (!settings)
                 return h('div', { className: 'empty' }, error || '加载设置…');
-            return h('div', { className: 'setp' }, h('div', { className: 'sethead' }, h('div', { className: 'sethead-text' }, h('div', { className: 'sethead-title' }, '注入设置'), h('div', { className: 'sethead-sub' }, '修改后立即保存到 settings.json；开关旁显示当前状态，字段下方是说明。')), notice ? h('span', { className: 'sethead-saved' }, notice) : null), h('div', { className: 'setcards' }, SETTINGS_GROUPS.map((group) => h(SettingsCard, {
+            const groups = settingsGroupsWithModels(llmCatalog, settings);
+            return h('div', { className: 'setp' }, h('div', { className: 'sethead' }, h('div', { className: 'sethead-text' }, h('div', { className: 'sethead-title' }, '注入设置'), h('div', { className: 'sethead-sub' }, '修改后立即保存到 settings.json；开关旁显示当前状态，字段下方是说明。')), notice ? h('span', { className: 'sethead-saved' }, notice) : null), h('div', { className: 'setcards' }, groups.map((group) => h(SettingsCard, {
                 key: group.key,
                 group,
                 value: settings[group.key] || {},

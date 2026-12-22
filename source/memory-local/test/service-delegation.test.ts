@@ -131,6 +131,51 @@ test('CordisMemoryService: LLM 模型选择默认当前模型，指定第三方 
         rmSync(dir, { recursive: true, force: true });
     }
 });
+test('CordisMemoryService: llmCatalog 列出 provider/model、当前模型与有效路由', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-delegation-catalog-'));
+    const ctx = {
+        effect() { },
+        on() { },
+        inject() { },
+        get(name: string) {
+            if (name === 'llm') {
+                return {
+                    stream: async function* () { },
+                    listProviders: () => [{ id: 'host', name: 'Host' }, { id: 'third', name: 'Third' }],
+                    listModels: async (provider: string) => provider === 'host'
+                        ? [{ id: 'm1', name: 'M1' }]
+                        : [{ id: 'm2', name: 'M2', description: 'third-party' }],
+                };
+            }
+            if (name === 'agents')
+                return { currentInitiator: () => ({ model: { current: () => ({ provider: 'host', model: 'm1' }) } }) };
+            if (name === 'agentDefaultModel')
+                return { currentSelection: () => ({ provider: 'host', model: 'm1' }) };
+            return undefined;
+        },
+    };
+    const svc = new CordisMemoryService(ctx as never, {
+        storeDir: dir,
+        scopes: { global: true },
+        retrieval: { vector: { enabled: false, autoBootstrap: 'off' } },
+    });
+    try {
+        svc.updateInjectSettings({ llm: { mode: 'selected', provider: 'third', model: 'm2' } });
+        const catalog = await svc.llmCatalog();
+        assert.equal(catalog.available, true);
+        assert.deepEqual(catalog.providers, [{ id: 'host', name: 'Host' }, { id: 'third', name: 'Third' }]);
+        assert.deepEqual(catalog.models.host, [{ id: 'm1', name: 'M1' }]);
+        assert.deepEqual(catalog.models.third, [{ id: 'm2', name: 'M2', description: 'third-party' }]);
+        assert.deepEqual(catalog.current, { provider: 'host', model: 'm1' });
+        assert.deepEqual(catalog.active, { provider: 'third', model: 'm2', source: 'selected' });
+        assert.deepEqual(catalog.selection, { mode: 'selected', provider: 'third', model: 'm2' });
+        assert.deepEqual(catalog.errors, []);
+    }
+    finally {
+        svc.flushSync();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 test('契约：工具 / 面板调用的服务方法必须在包装层显式转发', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
