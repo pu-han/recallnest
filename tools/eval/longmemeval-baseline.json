@@ -1,0 +1,60 @@
+{
+  "questions": 9,
+  "categories": {
+    "single-session": {
+      "questions": 2,
+      "answerable": 2,
+      "recallAt1": 1,
+      "recallAt5": 1,
+      "mrr": 1,
+      "evidenceRecallAt5": 1,
+      "abstentionAccuracy": null
+    },
+    "multi-session": {
+      "questions": 2,
+      "answerable": 2,
+      "recallAt1": 1,
+      "recallAt5": 1,
+      "mrr": 1,
+      "evidenceRecallAt5": 1,
+      "abstentionAccuracy": null
+    },
+    "temporal": {
+      "questions": 2,
+      "answerable": 2,
+      "recallAt1": 1,
+      "recallAt5": 1,
+      "mrr": 1,
+      "evidenceRecallAt5": 1,
+      "abstentionAccuracy": null
+    },
+    "knowledge-update": {
+      "questions": 1,
+      "answerable": 1,
+      "recallAt1": 1,
+      "recallAt5": 1,
+      "mrr": 1,
+      "evidenceRecallAt5": 1,
+      "abstentionAccuracy": null
+    },
+    "abstention": {
+      "questions": 2,
+      "answerable": 0,
+      "recallAt1": null,
+      "recallAt5": null,
+      "mrr": null,
+      "evidenceRecallAt5": null,
+      "abstentionAccuracy": 1
+    }
+  },
+  "overall": {
+    "questions": 9,
+    "answerable": 7,
+    "recallAt1": 1,
+    "recallAt5": 1,
+    "mrr": 1,
+    "evidenceRecallAt5": 1,
+    "abstentionAccuracy": 1
+  },
+  "dataset": "synthetic-longmemeval-lite"
+}

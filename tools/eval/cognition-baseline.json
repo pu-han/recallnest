@@ -1,0 +1,159 @@
+{
+  "name": "cognition-v1",
+  "generatedAt": "2026-12-19T13:01:49.521Z",
+  "scenarios": {
+    "interference": {
+      "queries": 24,
+      "recallAt1": 1,
+      "recallAt5": 1,
+      "mrr": 1,
+      "ranks": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    "delayedRecall": {
+      "queries": 4,
+      "recallAt1": 1,
+      "recallAt5": 1,
+      "mrr": 1,
+      "ranks": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "byAge": {
+        "0d": {
+          "rank": 1,
+          "topScore": 0.9035
+        },
+        "7d": {
+          "rank": 1,
+          "topScore": 0.7219
+        },
+        "30d": {
+          "rank": 1,
+          "topScore": 0.5918
+        },
+        "90d": {
+          "rank": 1,
+          "topScore": 0.4946
+        }
+      }
+    },
+    "conflictResolution": {
+      "correct": 1,
+      "topId": "74aa3dd3-a79b-4eed-ab59-19343daaa02e",
+      "expectedId": "74aa3dd3-a79b-4eed-ab59-19343daaa02e"
+    },
+    "temporalValidity": {
+      "correct": 2,
+      "checks": 2
+    },
+    "candidateIsolation": {
+      "correct": 2,
+      "checks": 2
+    },
+    "prospectiveMemory": {
+      "correct": 1,
+      "checks": 1,
+      "dueCount": 1
+    },
+    "paraphrase": {
+      "queries": 6,
+      "recallAt1": 0.3333,
+      "recallAt5": 0.3333,
+      "mrr": 0.3333,
+      "ranks": [
+        null,
+        null,
+        1,
+        null,
+        null,
+        1
+      ]
+    },
+    "associativePlasticity": {
+      "correct": 2,
+      "checks": 2
+    },
+    "surpriseGate": {
+      "correct": 1,
+      "checks": 1,
+      "status": "saved",
+      "saved": 1
+    },
+    "replay": {
+      "correct": 1,
+      "checks": 1,
+      "saved": 1
+    },
+    "metacognition": {
+      "correct": 1,
+      "checks": 1,
+      "samples": 2
+    },
+    "eventGraph": {
+      "correct": 1,
+      "checks": 1
+    },
+    "analogy": {
+      "correct": 1,
+      "checks": 1
+    },
+    "induction": {
+      "correct": 1,
+      "checks": 1
+    },
+    "autoStructure": {
+      "correct": 1,
+      "checks": 1
+    },
+    "metaFeedback": {
+      "correct": 1,
+      "checks": 1
+    }
+  },
+  "metrics": {
+    "interferenceRecallAt5": 1,
+    "delayedRecallAt5": 1,
+    "delayedRecallMrr": 1,
+    "conflictAccuracy": 1,
+    "temporalAccuracy": 1,
+    "candidateAccuracy": 1,
+    "prospectiveAccuracy": 1,
+    "paraphraseRecallAt5": 0.3333,
+    "associativePlasticityAccuracy": 1,
+    "surpriseGateAccuracy": 1,
+    "replayProposalAccuracy": 1,
+    "metacognitionAccuracy": 1,
+    "eventGraphAccuracy": 1,
+    "analogyAccuracy": 1,
+    "inductionAccuracy": 1,
+    "autoStructureAccuracy": 1,
+    "metaFeedbackAccuracy": 1
+  }
+}

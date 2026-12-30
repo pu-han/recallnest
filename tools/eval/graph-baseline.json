@@ -1,0 +1,10 @@
+{
+  "name": "graph-multihop-v1",
+  "metrics": {
+    "offBridgeRecall": 0,
+    "onBridgeRecall": 1,
+    "offExtraHits": 0,
+    "onExtraHits": 0
+  },
+  "tolerance": 0.05
+}

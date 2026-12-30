@@ -1,0 +1,188 @@
+name: ci
+
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  push:
+    branches: [main, 'v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: 环境信息
+        run: |
+          node --version
+          uname -a
+
+      - name: 缓存 bge-m3 模型
+        uses: actions/cache@v4
+        with:
+          path: .ci-vector/models
+          key: recallnest-bge-m3-q4_k_m-6d39681b26c61279ac1f82db35a04a05009e94c415b51c858ff571489a82fc06
+
+      # 验收链：全量测试 → 单包构建（产物与源码不同步是本项目最容易犯的错）
+      # → 面板 API 冒烟（临时记忆库）→ 向量后端实测 → 真实向量检索基线 → 双过程 A/B 门禁。
+      # 本 job 会启动固定 llama.cpp 镜像和固定 bge-m3 模型，向量相关检查会真实执行。
+      - name: 安装校验依赖（check:dead 需要 TypeScript）
+        run: npm install --no-audit --no-fund --ignore-scripts
+
+      - name: 零引用导出（check:dead）
+        run: npm run check:dead
+
+      - name: 架构边界（check:boundaries）
+        run: npm run check:boundaries
+
+      - name: 产物与源码同步（check:artifact）
+        run: npm run check:artifact
+
+      - name: 性能门禁（bench:gate，灾难级回归才失败）
+        run: npm run bench:gate
+
+      - name: 发布链路检查（release:check）
+        run: npm run release:check
+
+      - name: 启动真实向量服务（固定镜像与固定模型）
+        env:
+          LLAMA_CPP_IMAGE: ghcr.io/ggml-org/llama.cpp@sha256:2819eb6e66a3748779389ee00ad9fa3b70671db6f066fa259931b732b5e72c10
+          BGE_M3_SHA256: 6d39681b26c61279ac1f82db35a04a05009e94c415b51c858ff571489a82fc06
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-vector/models
+          model=.ci-vector/models/bge-m3-Q4_K_M.gguf
+
+          if [ -f "$model" ] && ! printf '%s  %s\n' "$BGE_M3_SHA256" "$model" | sha256sum -c - >/dev/null 2>&1; then
+            rm -f "$model"
+          fi
+          if [ ! -f "$model" ]; then
+            for url in \
+              "https://hf-mirror.com/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf" \
+              "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf" \
+              "https://modelscope.cn/models/gpustack/bge-m3-GGUF/resolve/master/bge-m3-Q4_K_M.gguf"; do
+              if curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$model.tmp" "$url" \
+                && printf '%s  %s\n' "$BGE_M3_SHA256" "$model.tmp" | sha256sum -c - >/dev/null 2>&1; then
+                mv "$model.tmp" "$model"
+                break
+              fi
+              rm -f "$model.tmp"
+            done
+          fi
+          printf '%s  %s\n' "$BGE_M3_SHA256" "$model" | sha256sum -c -
+
+          docker pull "$LLAMA_CPP_IMAGE"
+          docker rm -f recallnest-embed >/dev/null 2>&1 || true
+          docker run --detach --name recallnest-embed \
+            --publish 8078:8080 \
+            --volume "$PWD/.ci-vector/models:/models:ro" \
+            "$LLAMA_CPP_IMAGE" \
+            -m /models/bge-m3-Q4_K_M.gguf \
+            --embeddings --pooling cls \
+            --host 0.0.0.0 --port 8080 \
+            -t 4 -b 2048 -ub 2048
+          for _ in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:8078/health >/dev/null 2>&1; then
+              echo "embedding service ready"
+              exit 0
+            fi
+            if ! docker ps --format '{{.Names}}' | grep -qx recallnest-embed; then
+              echo "embedding container exited"
+              docker logs recallnest-embed || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "embedding service did not become ready"
+          docker logs recallnest-embed || true
+          exit 1
+
+      - name: 全功能验收（verify:all）
+        env:
+          DSH_MEMORY_VERIFY_REQUIRE_VECTOR: '1'
+        run: npm run verify:all
+
+      - name: 检索质量门禁（quality:gate）
+        run: npm run quality:gate
+
+      # 三档能力矩阵（确定性合成向量 + stub LLM，不联网）：模式、零调用边界与质量基线。
+      - name: 三档能力矩阵（eval:tier）
+        run: npm run eval:tier -- --quiet
+
+      # 图增强多跳评测（纯本地、秒级）：桥接召回与无关记录设基线门禁。
+      - name: 图增强多跳评测（eval:graph --check）
+        run: npm run eval:graph -- --check
+
+      # 检索参数扫描（纯本地、约 2 秒）：把默认值的稳健性留成 CI 日志。
+      - name: 检索参数扫描（eval:tune）
+        run: npm run eval:tune
+
+      # 召回摘要评测（纯本地、秒级）：关键结论保留率作为回归参考。
+      - name: 召回摘要评测（eval:summarize）
+        run: npm run eval:summarize
+
+      # 认知基准 v1（干扰/延迟/冲突/时间/候选/前瞻/语义改写；基线回退才失败）。
+      - name: 认知基准（eval:cognition）
+        run: npm run eval:cognition -- --check
+
+      # LLM 真实模型端到端（可选门禁：未配置 LLM secrets 时自动 SKIP）。
+      - name: LLM 真实模型端到端（eval:llm）
+        env:
+          DSH_EVAL_LLM_ENDPOINT: ${{ secrets.DSH_EVAL_LLM_ENDPOINT }}
+          DSH_EVAL_LLM_MODEL: ${{ secrets.DSH_EVAL_LLM_MODEL }}
+          DSH_EVAL_LLM_API_KEY: ${{ secrets.DSH_EVAL_LLM_API_KEY }}
+        run: npm run eval:llm
+
+      # 写入侧安全与加密评估：提示注入/PII/凭据检测 + secret 标签加密覆盖率。
+      - name: 写入侧安全评估（eval:security）
+        run: npm run eval:security
+
+      # 规模/性能基准冒烟（2k 记录；10k/100k 手动跑）。
+      - name: 规模性能评估（eval:scale）
+        run: npm run eval:scale -- --records 2000 --queries 20
+
+      # 向量/真实 LLM 延迟冒烟（真实端点不可用时 SKIP；HNSW 只跑 500 条）。
+      - name: 向量/LLM 延迟评估（eval:latency）
+        run: npm run eval:latency -- --vectors 500 --queries 5
+
+      # LongMemEval/LoCoMo 风格长记忆评测（合成集，确定性）。
+      - name: 长记忆评测（eval:longmem）
+        run: npm run eval:longmem -- --check
+
+      # 检索质量门禁：合成集、无嵌入服务，几秒内完成（评测器退出码恒 0，不阻塞 CI）。
+      - name: 检索评测（合成集）
+        run: node tools/eval/run.mjs --mode synthetic --no-public --quiet
+
+      # 夜间任务：公开 LoCoMo 子集（2 段 / 233 题）证据召回门禁；数据集下载失败时跳过而不是红。
+      - name: 长对话基准门禁（LoCoMo 2 段，仅夜间）
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          data=.ci-vector/locomo10.json
+          if [ ! -f "$data" ]; then
+            curl -fsSL --retry 3 --connect-timeout 20 -o "$data" \
+              https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json || {
+                echo "LoCoMo 数据集下载失败，跳过该门禁"
+                exit 0
+              }
+          fi
+          node --experimental-strip-types tools/eval/locomo.mjs --convs 2 --min-r5 0.50 --out .ci-vector/locomo-result.json
+
+      - name: 停止真实向量服务
+        if: always()
+        run: docker rm -f recallnest-embed >/dev/null 2>&1 || true

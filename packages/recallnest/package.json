@@ -1,0 +1,83 @@
+{
+  "name": "@pu-han/recallnest",
+  "version": "0.0.7",
+  "description": "DeepSeek Harness 记忆系统（单包单入口）：工具与随包技能按注册表装配；三档能力（向量+LLM / 仅向量 / 纯词法回退）与能力快照诊断；统一可调注册表与 AI 自动调参（白名单/审计/回滚）；自研 MDK 内核（激活场/联想可塑性/惊奇门控/回放巩固/元认知）+ Episode→Event→Fact 事件图谱 + 重复经历归纳；4 路召回（BM25/向量/PPR 图/PRF）+ RRF；JSONL + 审计链 + 默认 PII 加密；Android/Termux、Linux、macOS、Windows。",
+  "icon": "./icon.png",
+  "type": "module",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/en.json": "./locale/en.json",
+    "./locale/zh.json": "./locale/zh.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/",
+    "locale/",
+    "skills/",
+    "cordis.patch.yml",
+    "icon.svg",
+    "icon.png",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "platform": "web"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-llm": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pu-han/recallnest",
+    "directory": "packages/recallnest"
+  },
+  "bugs": {
+    "url": "https://github.com/pu-han/recallnest/issues"
+  },
+  "author": "RestRegular (original author)",
+  "contributors": [
+    {
+      "name": "pu-han",
+      "url": "https://github.com/pu-han"
+    }
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "dsh-category-memory",
+    "dsh-plugin",
+    "deepseek-harness",
+    "memory",
+    "bge-m3",
+    "embeddings",
+    "recall",
+    "panel"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "license": "MIT",
+  "sourceDigest": "11a0ac715ccbe84848df9be8c3fe9b26681d4e965e0fa4c3903ff63ef2622f2c"
+}

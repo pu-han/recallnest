@@ -1,0 +1,11 @@
+{
+  "name": "dual-process-live-v1",
+  "embedding": {
+    "model": "bge-m3",
+    "dims": 1024
+  },
+  "tolerance": 0.02,
+  "minFastQueries": 12,
+  "minRecallAtK": 0.9,
+  "minMrr": 0.78
+}

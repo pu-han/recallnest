@@ -1,0 +1,10945 @@
+import { noteError } from './errors.ts';
+import type { MemoryHit, MemoryListInput, MemoryQuery, MemoryRecord, MemorySaveInput, MemoryScope, MemoryServiceApi, } from 'dsh-memory';
+import type { Entity } from './analysis/entities.ts';
+import { errorStats as errorCounterSnapshot } from './errors.ts';
+import { repairRoot, type RepairOptions, type RepairReport } from './repair.ts';
+import { MemoryLinksStore, type MemoryLink, type LinkRelation } from './links.ts';
+import { PanelAuditLog } from './panel-audit.ts';
+import { resolveOptionsForPolicy } from './cognitive/conflict-policy.ts';
+import { WORKING_SET_PRIMING_BOOST, WorkingSetStore, workingSetActivation, type WorkingSetState } from './working-set.ts';
+import { loadOrCreateKey } from './security.ts';
+import { MemoryStore, decodeVec, encodeVec, newId, isDormantRecord, isQuarantinedRecord, isTombstonedRecord, scopeFileName, type CognitiveRecord, type ScopeStore, type VectorCompression } from './store.ts';
+import { DocEmbedQueue } from './embed-queue.ts';
+import { canonicalWorkspacePath, defaultScopeDescription, isCustomScope, normalizeScopeInput, normalizeScopeKey, projectScopeIdentity, resolveCurrentScopes, scopeKind, scopeTier, writeScopeForDefault, } from './scope.ts';
+import { ScopeNames } from './scope-names.ts';
+import { SessionVisibilityStore, cleanVisibilityRules, type SessionVisibilityConfig, type VisibilityLevel, type VisibilityRule, } from './session-visibility.ts';
+import { WorkspaceBindingsStore } from './workspace-bindings.ts';
+import { MemoryBlocksStore, blockMatchesRecord, type BlockLevel, type MemoryBlock, } from './blocks.ts';
+import { ScopeArchiveStore, type ScopeArchiveEntry } from './scope-archive.ts';
+import { SessionGrantsStore, type GrantPermission, type ScopeGrant } from './grants.ts';
+import { ApprovalAuditStore, type ApprovalAuditEvent, type ApprovalMode } from './approval-audit.ts';
+import { DEFAULT_HOOK_SETTINGS, HookStore, hashHookCode, hookNeedsApproval, runHookCode, runHooks, type HookOutcome, type HookPhase, type HookRecord, type HookSaveInput, type HookSettings, } from './hooks.ts';
+import { authorize as authorizeAccess, type AccessContext, type AccessDecision, type AccessRequest, } from './authorize.ts';
+import { MAX_SCOPE_DESCRIPTION_CHARS, ScopeMetaStore, pruneEmptySessionScopes, type ScopeMeta, type ScopeOrigin, } from './scope-meta.ts';
+import { mergeInjectSettings, normalizeInjectSettings, type InjectSettings } from './inject-settings.ts';
+import { CORE_TUNING_FILE, CORE_TUNABLE_SPECS, TUNE_REGISTRY, getAtPath, getTunableSpec, setAtPath, validateTunableValue, type TunableSetResult, type TunableValue } from './tunables.ts';
+import { recordScore, tokenize, cosine, normalizeInPlace, isGenericOnlyQuery, semanticDedupe, mmrSelect } from './scoring.ts';
+import { adaptiveScopeThreshold, calibrateScore } from './retrieval/adapt.ts';
+import { blendHybrid, expandQuery, expandQueries, hybridWeights, prfTokens, queryProfile } from './retrieval/expand.ts';
+import type { Bm25Index } from './retrieval/bm25.ts';
+import { adaptiveExpansionBudget, buildAssociationGraph, detectCommunities, graphWeightFactor, personalizedPageRank, pickGraphExpansion, queryEntitySeeds } from './retrieval/graph-expansion.ts';
+import { reciprocalRankFusion, normalizeScores } from './retrieval/fusion.ts';
+import { explainCandidate } from './retrieval/rank.ts';
+import { activationFieldSelect, type ActivationBreakdown, type ActivationInput } from './cognitive/activation-field.ts';
+import { AssociationStore } from './cognitive/association-store.ts';
+import { calibrationReport, type CalibrationReport, type MetacognitionSample } from './cognitive/metacognition.ts';
+import { buildEventGraph, queryEventTimeline, type EventGraph, type EventGraphFact } from './cognitive/event-graph.ts';
+import { MEMORY_FEATURE_SPECS, resolveCapabilitySnapshot, type CapabilityFeatureInput, type CapabilityLlmInput, type CapabilitySnapshot } from './capability.ts';
+import { ChangeCoalescer } from './change-coalescer.ts';
+import { LlmCircuitBreaker } from './llm-circuit.ts';
+import { EntityIndex } from './retrieval/entity-index.ts';
+import { acquireInstanceLock, releaseInstanceLock } from './instance-lock.ts';
+import { inferMemoryType, parseMemoryType, typeIntentBoost, type MemoryType } from './cognitive/memory-type.ts';
+import { deriveHierarchyKey, isHierarchySummary, planDailySummaries, planGlobalSummaries, planTopicSummaries, type HierarchyPlan, type HierarchyRecord } from './cognitive/hierarchy.ts';
+import { initialStrength, updateAfterUse } from './retrieval/retention.ts';
+import { temporalBoost } from './cognitive/temporal.ts';
+import { alignedDetailConflict, type AlignedDetailConflict } from './cognitive/claims.ts';
+import { assessContradiction } from './cognitive/contradiction.ts';
+import { applyConsolidationPlan, clusterRecords, planConsolidation } from './cognitive/consolidate.ts';
+import { MemoryLedger } from './ledger.ts';
+import { computeHealth, type HealthReport } from './cognitive/health.ts';
+import { AnalysisRepository } from './analysis/store.ts';
+import { analyzeMemories, memoryFingerprint, MAX_RELATIONS } from './analysis/engine.ts';
+import { analyzeMemoriesInWorker } from './analysis/worker-run.ts';
+import { entityNodeId, extractEntities } from './analysis/entities.ts';
+import { type AnalysisMemory, type AnalysisMode, type AnalysisResult, type AnalysisState, type AnalysisTask, type ConflictRecord, type KnowledgeCluster, type ReasoningPath, type RelationRecord, type RelationStatus, type RelationType, } from './analysis/types.ts';
+import { resolveConflict, applyConflictResolution, type ResolveOptions, type ConflictDecision } from './cognitive/resolve.ts';
+import { scanMemoryContent, quarantineRecord, clearQuarantine } from './cognitive/guard.ts';
+import { planNearDuplicateMerge } from './cognitive/merge.ts';
+import { decideWrite, type ArbiterNeighbor } from './cognitive/arbiter.ts';
+import { parseProfileField } from './profile.ts';
+import { parseReflectionField } from './reflection.ts';
+import { buildHardReplaySamples, evaluateReplay } from './eval/real-replay.ts';
+import { buildInsight } from './insight.ts';
+import { reflectionDue, proposalDue, backupDue, inferGoalCandidates, hasRecentCandidate, type RhythmState } from './cognitive/rhythm.ts';
+import { CoreMemoryStore, isCoreSlot, sanitizeCoreContent, validateCoreContent, type CoreSlot, type CoreSlotState, type CoreWriter, } from './core.ts';
+import { hasCriticalDetailConflict } from './cognitive/claims.ts';
+import { applyConflictMarker, clearConflict } from './cognitive/conflict.ts';
+import { isRecordVisible, recordInvisibility, revive, tombstone, purgeTombstones, markDormant, archiveLowValue, restore as restoreTombstoned, snapshot as writeSnapshot, restoreSnapshot as readSnapshotFile } from './cognitive/lifecycle.ts';
+import { createEmbeddingProvider, type EmbeddingProvider, type EmbeddingProviderKind } from './embedding-providers.ts';
+import { discoverLocalEndpoint } from './endpoint-discovery.ts';
+import { canExecute, describePlatform, detectPlatform, detectRuntimeEnvironment, findSystemLlamaServer, freeDiskBytes } from './platform.ts';
+import { DailyBudget, blendScores, rerank, type LlmInvoke, type RerankConfig } from './rerank.ts';
+import { blendHttpScores, httpRerank, resolveRerankEndpoint, defaultHttpRerankConfig, type HttpRerankConfig } from './rerank-http.ts';
+import { RerankCache } from './rerank-cache.ts';
+import { scanSecrets, redactSecrets } from './secrets.ts';
+import { EmbedServerManager, type EmbedServerConfig, type EmbedServerState } from './embed-server.ts';
+import { VectorInstaller, detectInstalled, installPaths, supportsManagedRuntime, type InstallProgress } from './embed-install.ts';
+import { EmbedCache } from './embed-cache.ts';
+import { HnswLiteIndex, createAnnIndex, shouldUseAnn, type AnnIndex, type AnnKind } from './ann/index.ts';
+import { analyzeQuery, entityBoost, intentBoost } from './retrieval/query-understanding.ts';
+import { parseTimeWindow } from './retrieval/time-window.ts';
+import { planAbstractions, type AbstractionPlan } from './cognitive/abstract.ts';
+import { emptyStats, updateStats, weightsFromStats, type ChannelStats, type FusionChannel, type FusionWeights } from './retrieval/fusion-learner.ts';
+import { appendDualProcessObservations, computeDualProcessStats, DUAL_PROCESS_TRACE_TTL_MS, normalizeDualProcessObservations, type DualProcessObservation, type DualProcessStats, type DualRetrievalPath } from './retrieval/dual-process-learner.ts';
+import type { SearchDiagnostics, SearchTrace } from './retrieval/search-diagnostics.ts';
+import { EmbedKeepAlive } from './embed.ts';
+import { MemoryEventBus } from './events.ts';
+import { spawn } from 'node:child_process';
+import { createConnection } from 'node:net';
+import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { DEFAULT_MODEL_ID, EMBEDDING_MODELS, findModel, findVariant, type PoolingKind, } from './models.ts';
+import { probeHardware, type HostHardware, type RuntimeFlavor } from './hardware.ts';
+import { recommendModel } from './recommend.ts';
+interface AttachmentRecord {
+    id: string;
+    sha256: string;
+    mime: string;
+    bytes: number;
+    name?: string;
+    caption?: string;
+    createdAt: number;
+}
+const ATTACHMENT_LIMIT = 4;
+const ATTACHMENT_MAX_BYTES = 4 * 1024 * 1024;
+const ATTACHMENT_MIME_EXT: Readonly<Record<string, string>> = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/webp': '.webp',
+    'image/gif': '.gif',
+    'application/pdf': '.pdf',
+};
+function sniffAttachmentMime(bytes: Uint8Array): string | undefined {
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
+        return 'image/png';
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+        return 'image/jpeg';
+    if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38)
+        return 'image/gif';
+    if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50)
+        return 'image/webp';
+    if (bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)
+        return 'application/pdf';
+    return undefined;
+}
+export interface PermissionNoticeChange {
+    event: 'granted' | 'revoked';
+    scope: string;
+    permissions: GrantPermission[];
+    by: 'agent' | 'user';
+}
+export interface PermissionNoticeView {
+    changes: PermissionNoticeChange[];
+    grants: ScopeGrant[];
+}
+function pathSize(path: string): number {
+    try {
+        const st = statSync(path);
+        if (!st.isDirectory())
+            return st.size;
+        let total = 0;
+        for (const entry of readdirSync(path))
+            total += pathSize(join(path, entry));
+        return total;
+    }
+    catch {
+        return 0;
+    }
+}
+function isInside(parent: string, child: string): boolean {
+    const rel = relative(resolve(parent), resolve(child));
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+export interface MemoryLocalConfig {
+    storeDir?: string;
+    scopes?: {
+        global?: boolean;
+        project?: boolean;
+        session?: boolean;
+        custom?: boolean | {
+            enabled?: boolean;
+            max?: number;
+        };
+    };
+    retrieval?: {
+        topK?: number;
+        recallN?: number;
+        globalThreshold?: number;
+        projectThreshold?: number;
+        recencyHalfLifeDays?: number;
+        vector?: {
+            enabled?: boolean;
+            runtime?: 'auto' | 'managed' | 'system';
+            autoBootstrap?: 'auto' | 'off' | 'always';
+            provider?: 'local' | 'openai' | 'ollama' | 'off';
+            apiKey?: string;
+            endpoint?: string;
+            model?: string;
+            dims?: number;
+            preset?: string;
+            variant?: string;
+            customModel?: {
+                url: string;
+                file?: string;
+                dims: number;
+                pooling?: PoolingKind;
+                bytes?: number;
+                sources?: string[];
+            };
+            pooling?: PoolingKind;
+            flavor?: RuntimeFlavor | 'auto';
+            gpuLayers?: number;
+            timeoutMs?: number;
+            writeTimeoutMs?: number;
+            backfillTimeoutMs?: number;
+            backfillMaxChars?: number;
+            minScore?: number;
+            recallFallback?: {
+                enabled?: boolean;
+                relax?: number;
+                noiseFloor?: number;
+            };
+            modelSha256?: string;
+            runtimeSha256?: string | Record<string, string>;
+            backfillBatchSize?: number;
+            cache?: boolean;
+            cacheDir?: string;
+            keepAlive?: boolean;
+            compression?: VectorCompression;
+            ann?: {
+                enabled?: boolean;
+                minSize?: number;
+                prefer?: AnnKind | 'auto';
+                M?: number;
+                efConstruction?: number;
+                efSearch?: number;
+            };
+            spawn?: EmbedServerConfig;
+            autoInstall?: {
+                dir?: string;
+                modelSources?: string[];
+            };
+        };
+        llm?: Partial<RerankConfig>;
+        finalFloor?: number;
+        dedupeThreshold?: number;
+        mmr?: boolean;
+        mmrLambda?: number;
+        activationField?: boolean;
+        strengthRanking?: boolean;
+        temporalWeighting?: boolean;
+        semanticLayerBoost?: number;
+        abstention?: {
+            enabled?: boolean;
+            minLexRatio?: number;
+            minVector?: number;
+            calibrate?: boolean;
+        };
+        typedScoring?: boolean;
+        dualProcess?: {
+            enabled?: boolean;
+            minCoverage?: number;
+            minCandidates?: number;
+            adaptive?: boolean;
+        };
+        expansion?: {
+            enabled?: boolean;
+            beta?: number;
+        };
+        lexicalPrf?: {
+            enabled?: boolean;
+            maxTerms?: number;
+            maxDfRatio?: number;
+            maxDf?: number;
+            weight?: number;
+            maxCandidates?: number;
+        };
+        bm25?: {
+            enabled?: boolean;
+            k1?: number;
+            b?: number;
+            tagsWeight?: number;
+        };
+        fusion?: {
+            enabled?: boolean;
+            k?: number;
+            weights?: {
+                lexical?: number;
+                vector?: number;
+                expanded?: number;
+            };
+            addCandidates?: boolean;
+        };
+        variants?: {
+            enabled?: boolean;
+            maxVariants?: number;
+            maxNeighbors?: number;
+        };
+        graphExpansion?: {
+            enabled?: boolean;
+            maxPerCommunity?: number;
+            seedCount?: number;
+            limit?: number;
+            alpha?: number;
+            iterations?: number;
+            minRelative?: number;
+            minRecords?: number;
+            weight?: number;
+        };
+        rerank?: {
+            enabled?: boolean;
+            endpoint?: string;
+            model?: string;
+            apiKey?: string;
+            topN?: number;
+            weight?: number;
+            timeoutMs?: number;
+        };
+    };
+    limits?: {
+        maxRecordsPerScope?: number;
+        maxRecordsTotal?: number;
+        maxRecordChars?: number;
+        sessionScopeMaxAgeDays?: number;
+    };
+    cognitive?: {
+        hierarchy?: {
+            enabled?: boolean;
+            minEpisodesPerDay?: number;
+            minDaysPerTopic?: number;
+            minTopicsPerGlobal?: number;
+            maxChars?: number;
+            maxDays?: number;
+            llm?: boolean;
+        };
+        merge?: {
+            enabled?: boolean;
+            threshold?: number;
+        };
+        conflict?: {
+            enabled?: boolean;
+            minSimilarity?: number;
+            invalidation?: 'aggressive' | 'balanced' | 'conservative';
+        };
+        lifecycle?: {
+            dormantAfterDays?: number;
+            dormantMaxImportance?: number;
+            tombstoneDays?: number;
+            archiveLowValue?: boolean;
+            archiveLowValueAfterDays?: number;
+            archiveLowValueUtility?: number;
+            archiveLowValueMaxImportance?: number;
+        };
+        consolidation?: {
+            enabled?: boolean;
+            threshold?: number;
+            maxClusters?: number;
+            lexicalFallback?: boolean;
+            lexicalThreshold?: number;
+        };
+        arbiter?: {
+            enabled?: boolean;
+            shadow?: boolean;
+            noopThreshold?: number;
+            updateThreshold?: number;
+            noveltyFloor?: number;
+            sameKindOnly?: boolean;
+            maxCandidates?: number;
+        };
+        kernel?: {
+            activation?: {
+                retention?: number;
+                utility?: number;
+                importance?: number;
+                association?: number;
+                goal?: number;
+                confidence?: number;
+                superseded?: number;
+                interference?: number;
+            };
+            surprise?: {
+                predictionError?: number;
+                goalRelevance?: number;
+                evidenceStrength?: number;
+                threshold?: number;
+            };
+            replay?: {
+                utility?: number;
+                instability?: number;
+                conflict?: number;
+                recency?: number;
+                importance?: number;
+            };
+            resolve?: {
+                evidenceWeight?: number;
+                credibilityWeight?: number;
+                timeWeight?: number;
+                invalidateThreshold?: number;
+                keepThreshold?: number;
+                highContradiction?: number;
+                lowContradiction?: number;
+            };
+        };
+    };
+    analysis?: {
+        auto?: boolean;
+        autoAdjudicate?: boolean;
+        autoConfirmThreshold?: number;
+        autoIgnoreBelow?: number;
+        autoRunIntervalMinutes?: number;
+        expansion?: boolean;
+        conflictMinSimilarity?: number;
+        conflictLlmReview?: boolean;
+        maxConflicts?: number;
+    };
+    backup?: {
+        enabled?: boolean;
+        intervalHours?: number;
+        keep?: number;
+    };
+    secrets?: {
+        mode?: 'refuse' | 'redact';
+        enabled?: boolean;
+    };
+    security?: {
+        encryptSecrets?: boolean;
+        keyFile?: string;
+        encryptTags?: string[];
+        encryptPii?: boolean;
+        encryptAll?: boolean;
+    };
+    hooks?: Partial<HookSettings> | boolean;
+}
+export interface ResolvedConfig {
+    [key: string]: any;
+    storeDir: string;
+    globalEnabled: boolean;
+    projectEnabled: boolean;
+    sessionEnabled: boolean;
+    customEnabled: boolean;
+    customMaxScopes: number;
+    topK: number;
+    recallN: number;
+    globalThreshold: number;
+    projectThreshold: number;
+    halfLifeDays: number;
+    vector: {
+        enabled: boolean;
+        configured: boolean;
+        endpointConfigured: boolean;
+        spawnConfigured: boolean;
+        installRoot: string;
+        installModelSources?: string[];
+        recallFallback?: {
+            enabled?: boolean;
+            relax?: number;
+            noiseFloor?: number;
+        };
+        environment?: Record<string, unknown>;
+        installModel: {
+            file: string;
+            bytes?: number;
+            sources?: string[];
+        };
+        presetId: string;
+        variantId: string;
+        modelLabel: string;
+        pooling: PoolingKind;
+        flavor: RuntimeFlavor | 'auto';
+        gpuLayers: number;
+        queryPrefix?: string;
+        documentPrefix?: string;
+        provider: EmbeddingProviderKind;
+        providerExplicit: boolean;
+        apiKey: string;
+        endpoint: string;
+        model: string;
+        dims: number;
+        timeoutMs: number;
+        writeTimeoutMs: number;
+        backfillTimeoutMs: number;
+        backfillMaxChars: number;
+        minScore: number;
+        modelSha256: string;
+        runtimeSha256: string | Record<string, string> | undefined;
+        backfillBatchSize: number;
+        cache: boolean;
+        cacheDir: string;
+        keepAlive: boolean;
+        compression: VectorCompression;
+        ann: {
+            enabled: boolean;
+            minSize: number;
+            prefer: AnnKind | 'auto';
+            M?: number;
+            efConstruction?: number;
+            efSearch?: number;
+        };
+        spawn: EmbedServerConfig;
+        runtimeMode: 'auto' | 'managed' | 'system';
+        systemExe: string | null;
+        runtimeSource: 'managed' | 'system' | 'none';
+        autoBootstrap: 'auto' | 'off' | 'always';
+        spawnExplicit: boolean;
+    };
+    llm: RerankConfig;
+    rerank: HttpRerankConfig;
+    maxRecordsPerScope: number;
+    maxRecordsTotal: number;
+    sessionScopeMaxAgeDays: number;
+    maxRecordChars: number;
+    analysis: {
+        auto: boolean;
+        autoAdjudicate: boolean;
+        autoConfirmThreshold: number;
+        autoIgnoreBelow: number;
+        autoRunIntervalMinutes: number;
+        expansion: boolean;
+        conflictMinSimilarity: number;
+        conflictLlmReview: boolean;
+        maxConflicts: number;
+    };
+    secrets: {
+        enabled: boolean;
+        mode: 'refuse' | 'redact';
+    };
+    security: {
+        encryptSecrets: boolean;
+        keyFile: string;
+        encryptTags: string[];
+        encryptPii: boolean;
+        encryptAll: boolean;
+    };
+    shaping: {
+        floor: number;
+        dedupeThreshold: number;
+        mmr: boolean;
+        mmrLambda: number;
+        activationField: boolean;
+    };
+    dualProcess: {
+        enabled: boolean;
+        minCoverage: number;
+        minCandidates: number;
+        adaptive: boolean;
+    };
+    semanticLayerBoost: number;
+    abstention: {
+        enabled: boolean;
+        minLexRatio: number;
+        minVector: number;
+        calibrate: boolean;
+    };
+    typedScoring: boolean;
+    lexicalPrf: {
+        enabled: boolean;
+        maxTerms: number;
+        maxDfRatio: number;
+        maxDf: number;
+        weight: number;
+        maxCandidates: number;
+    };
+    graphExpansion: {
+        enabled: boolean;
+        maxPerCommunity: number;
+        seedCount: number;
+        limit: number;
+        alpha: number;
+        iterations: number;
+        minRelative: number;
+        minRecords: number;
+        weight: number;
+    };
+    cognitive: {
+        mergeEnabled: boolean;
+        mergeThreshold: number;
+        conflictEnabled: boolean;
+        conflictMinSimilarity: number;
+    conflictInvalidation: 'aggressive' | 'balanced' | 'conservative';
+        dormantAfterDays: number;
+        dormantMaxImportance: number;
+        tombstoneDays: number;
+        archiveLowValue: boolean;
+        archiveLowValueAfterDays: number;
+        archiveLowValueUtility: number;
+        archiveLowValueMaxImportance: number;
+        consolidationEnabled: boolean;
+        consolidationThreshold: number;
+        hierarchy: {
+            enabled: boolean;
+            minEpisodesPerDay: number;
+            minDaysPerTopic: number;
+            minTopicsPerGlobal: number;
+            maxChars: number;
+            maxDays: number;
+            llm: boolean;
+        };
+        consolidationMaxClusters: number;
+        consolidationLexicalFallback: boolean;
+        consolidationLexicalThreshold: number;
+        arbiterEnabled: boolean;
+        arbiterShadow: boolean;
+        arbiterNoopThreshold: number;
+        arbiterUpdateThreshold: number;
+        arbiterNoveltyFloor: number;
+        arbiterSameKindOnly: boolean;
+        arbiterMaxCandidates: number;
+        kernel: {
+            activation: {
+                retention: number;
+                utility: number;
+                importance: number;
+                association: number;
+                goal: number;
+                confidence: number;
+                superseded: number;
+                interference: number;
+            };
+            surprise: {
+                predictionError: number;
+                goalRelevance: number;
+                evidenceStrength: number;
+                threshold: number;
+            };
+            replay: {
+                utility: number;
+                instability: number;
+                conflict: number;
+                recency: number;
+                importance: number;
+            };
+            resolve: {
+                evidenceWeight: number;
+                credibilityWeight: number;
+                timeWeight: number;
+                invalidateThreshold: number;
+                keepThreshold: number;
+                highContradiction: number;
+                lowContradiction: number;
+            };
+        };
+    };
+}
+type VectorConfigInput = NonNullable<NonNullable<MemoryLocalConfig['retrieval']>['vector']>;
+export interface ModelOverride {
+    preset?: string;
+    variant?: string;
+    custom?: {
+        url: string;
+        file?: string;
+        dims: number;
+        pooling?: PoolingKind;
+        bytes?: number;
+        sources?: string[];
+    };
+    flavor?: RuntimeFlavor | 'auto';
+}
+export const MODEL_STATE_FILE = 'selected-model.json';
+const ANALYSIS_ENGINE_VERSION = '2';
+const RELATION_QUERY_RE = /\u5173\u7cfb|\u5173\u8054|\u8054\u7cfb|relation|related?/i;
+const NEGATIVE_QUERIES = ['量子香蕉星际贸易规则', '蓝鲸的银行卡余额是多少', '火星上如何种土豆', '明天的天气会怎样'];
+interface ModelState {
+    presetId?: string;
+    variantId?: string;
+    customModel?: ModelOverride['custom'];
+    flavor?: RuntimeFlavor | 'auto';
+}
+function readModelState(root: string): ModelState | null {
+    try {
+        const text = readFileSync(join(root, MODEL_STATE_FILE), 'utf8');
+        const parsed = JSON.parse(text) as ModelState;
+        return parsed !== null && typeof parsed === 'object' ? parsed : null;
+    }
+    catch {
+        return null;
+    }
+}
+function writeModelState(root: string, state: ModelState): void {
+    try {
+        mkdirSync(root, { recursive: true });
+        writeFileSync(join(root, MODEL_STATE_FILE), `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    }
+    catch (error) { noteError("source/memory-local/src/index.ts", error); }
+}
+function safeLocale(): string {
+    try {
+        return Intl.DateTimeFormat().resolvedOptions().locale || 'en';
+    }
+    catch {
+        return 'en';
+    }
+}
+function variantBytes(model: {
+    variants: Array<{
+        id: string;
+        bytes: number;
+        isDefault?: boolean;
+    }>;
+}, variantId?: string): number {
+    const variant = variantId !== undefined ? model.variants.find((v) => v.id === variantId) : undefined;
+    return (variant ?? model.variants.find((v) => v.isDefault) ?? model.variants[0]!).bytes;
+}
+interface ModelSelection {
+    presetId: string;
+    variantId: string;
+    label: string;
+    file: string;
+    bytes?: number;
+    sources: string[];
+    dims: number;
+    pooling: PoolingKind;
+    modelName: string;
+    queryPrefix?: string;
+    documentPrefix?: string;
+    flavor?: RuntimeFlavor | 'auto';
+}
+function resolveModelSelection(v: VectorConfigInput, root?: string): ModelSelection {
+    const state = root !== undefined ? readModelState(root) : null;
+    const custom = v.customModel ?? state?.customModel;
+    if (custom !== undefined) {
+        let file = custom.file;
+        if (file === undefined || file === '') {
+            try {
+                file = basename(new URL(custom.url).pathname) || 'custom-model.gguf';
+            }
+            catch {
+                file = 'custom-model.gguf';
+            }
+        }
+        return {
+            presetId: 'custom',
+            variantId: 'custom',
+            label: file,
+            file,
+            ...(custom.bytes !== undefined ? { bytes: custom.bytes } : {}),
+            sources: custom.sources ?? [custom.url],
+            dims: custom.dims,
+            pooling: custom.pooling ?? 'auto',
+            modelName: v.model ?? file.replace(/\.gguf$/i, ''),
+            ...(v.flavor ?? state?.flavor ? { flavor: v.flavor ?? state?.flavor } : {}),
+        };
+    }
+    const presetId = v.preset
+        ?? state?.presetId
+        ?? (findModel(v.model) !== undefined ? v.model as string : DEFAULT_MODEL_ID);
+    const model = findModel(presetId) ?? findModel(DEFAULT_MODEL_ID)!;
+    const variant = findVariant(model, v.variant ?? state?.variantId);
+    return {
+        presetId: model.id,
+        variantId: variant.id,
+        label: `${model.label} · ${variant.label}`,
+        file: variant.file,
+        bytes: variant.bytes,
+        sources: [...variant.sources],
+        dims: model.dims,
+        pooling: model.pooling,
+        modelName: v.model ?? model.id,
+        ...(model.queryPrefix !== undefined ? { queryPrefix: model.queryPrefix } : {}),
+        ...(model.documentPrefix !== undefined ? { documentPrefix: model.documentPrefix } : {}),
+        ...(v.flavor ?? state?.flavor ? { flavor: v.flavor ?? state?.flavor } : {}),
+    };
+}
+export function pickSpawnModel(currentFile: string, configuredModel: string | undefined, installedModel: string): string {
+    if (configuredModel !== undefined && basename(configuredModel) === currentFile)
+        return configuredModel;
+    return installedModel;
+}
+const VECTOR_OVERRIDE_FILE = 'vector.json';
+function readProviderOverride(storeDir: string): EmbeddingProviderKind | null {
+    try {
+        const raw = JSON.parse(readFileSync(join(storeDir, VECTOR_OVERRIDE_FILE), 'utf8')) as {
+            provider?: unknown;
+        };
+        const kind = raw.provider;
+        return kind === 'local' || kind === 'openai' || kind === 'ollama' || kind === 'off' ? kind : null;
+    }
+    catch {
+        return null;
+    }
+}
+export function inferProviderKind(endpoint: string | undefined): EmbeddingProviderKind {
+    if (endpoint === undefined || endpoint.trim() === '')
+        return 'local';
+    try {
+        const host = new URL(endpoint).hostname.toLowerCase();
+        if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]')
+            return 'local';
+        return 'openai';
+    }
+    catch {
+        return 'local';
+    }
+}
+function explicitStrengthFields(input: Record<string, unknown>): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const key of ['stability', 'difficulty', 'utility', 'useCount', 'lastUsedAt'] as const) {
+        const value = input[key];
+        if (typeof value === 'number' && Number.isFinite(value))
+            out[key] = value;
+    }
+    return out;
+}
+export function probePortBusy(host: string, port: number, timeoutMs = 250): Promise<boolean> {
+    return new Promise((resolve) => {
+        let settled = false;
+        const socket = createConnection({ host, port });
+        const finish = (busy: boolean): void => {
+            if (settled)
+                return;
+            settled = true;
+            try {
+                socket.destroy();
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            resolve(busy);
+        };
+        socket.setTimeout(timeoutMs, () => finish(false));
+        socket.once('connect', () => finish(true));
+        socket.once('error', () => finish(false));
+    });
+}
+export async function pickFreePort(host: string, start: number, count = 20, isBusy: (host: string, port: number) => Promise<boolean> = probePortBusy): Promise<number | null> {
+    for (let port = start; port < start + count; port += 1) {
+        if (!(await isBusy(host, port)))
+            return port;
+    }
+    return null;
+}
+export type VectorBootstrapAction = 'none' | 'install-package' | 'download-model' | 'managed-install';
+export interface VectorBootstrapInput {
+    autoBootstrap: 'auto' | 'off' | 'always';
+    provider: EmbeddingProviderKind;
+    endpointConfigured: boolean;
+    spawnExplicit: boolean;
+    configured: boolean;
+    termux: boolean;
+    hasSystemServer: boolean;
+    hasPkg: boolean;
+    managedSupported: boolean;
+}
+export function shouldUseTermuxSystemRuntime(input: {
+    termux: boolean;
+    autoBootstrap: 'auto' | 'off' | 'always';
+    hasSystemServer: boolean;
+    hasGlibcLoader: boolean;
+    hasPkg: boolean;
+}): boolean {
+    if (!input.termux)
+        return false;
+    if (input.autoBootstrap === 'off')
+        return false;
+    if (input.hasSystemServer)
+        return false;
+    if (input.hasGlibcLoader)
+        return false;
+    return input.hasPkg;
+}
+export function planVectorBootstrap(input: VectorBootstrapInput): VectorBootstrapAction {
+    if (input.autoBootstrap === 'off')
+        return 'none';
+    if (input.provider !== 'local')
+        return 'none';
+    if (input.endpointConfigured || input.spawnExplicit || input.configured)
+        return 'none';
+    if (input.hasSystemServer)
+        return 'download-model';
+    if (input.termux && input.hasPkg)
+        return 'install-package';
+    if (input.autoBootstrap === 'always' && input.managedSupported)
+        return 'managed-install';
+    return 'none';
+}
+export function resolveConfig(config: MemoryLocalConfig = {}): ResolvedConfig {
+    const v = config.retrieval?.vector ?? {};
+    const storeDir = config.storeDir === undefined
+        ? join(homedir(), '.dsh-memory')
+        : (isAbsolute(config.storeDir) ? config.storeDir : join(homedir(), config.storeDir));
+    const installRoot = v.autoInstall?.dir
+        ?? (config.storeDir !== undefined ? dirname(resolve(storeDir)) : join(homedir(), '.dsh', 'memory-vector'));
+    const selection = resolveModelSelection(v, installRoot);
+    const runtimeMode = v.runtime ?? 'auto';
+    const systemExe = runtimeMode === 'managed' ? null : findSystemLlamaServer();
+    const installed = detectInstalled(installRoot, selection.file, {
+        systemExe,
+        preferSystem: runtimeMode === 'system',
+    });
+    const endpointConfigured = v.endpoint !== undefined;
+    const spawnExe = v.spawn?.exe;
+    const spawnExeUsable = spawnExe === undefined || spawnExe === '' || existsSync(spawnExe);
+    const spawnExplicit = (v.spawn?.exe ?? '') !== '' || v.spawn?.enabled === true;
+    const spawnConfigured = (spawnExplicit && spawnExeUsable) || installed !== null;
+    const configured = endpointConfigured || spawnConfigured;
+    const vectorEnabled = v.enabled ?? configured;
+    const flavor = selection.flavor ?? 'cpu';
+    const customCfg = config.scopes?.custom;
+    const customEnabled = typeof customCfg === 'boolean' ? customCfg : (customCfg?.enabled ?? true);
+    const customMax = typeof customCfg === 'object' && customCfg !== null && typeof customCfg.max === 'number'
+        ? customCfg.max
+        : 200;
+    return {
+        storeDir,
+        globalEnabled: config.scopes?.global ?? true,
+        projectEnabled: config.scopes?.project ?? true,
+        sessionEnabled: config.scopes?.session ?? true,
+        customEnabled,
+        customMaxScopes: customMax,
+        topK: config.retrieval?.topK ?? 5,
+        recallN: config.retrieval?.recallN ?? 30,
+        globalThreshold: config.retrieval?.globalThreshold ?? 0.12,
+        projectThreshold: config.retrieval?.projectThreshold ?? 0.1,
+        halfLifeDays: config.retrieval?.recencyHalfLifeDays ?? 30,
+        vector: {
+            enabled: vectorEnabled,
+            configured,
+            endpointConfigured,
+            spawnConfigured,
+            installRoot,
+            runtimeMode,
+            systemExe,
+            runtimeSource: installed === null ? 'none' : (installed.system === true ? 'system' : 'managed'),
+            autoBootstrap: v.autoBootstrap ?? 'auto',
+            spawnExplicit,
+            ...(v.autoInstall?.modelSources ? { installModelSources: v.autoInstall.modelSources } : {}),
+            installModel: {
+                file: selection.file,
+                ...(selection.bytes !== undefined ? { bytes: selection.bytes } : {}),
+                ...(selection.sources.length > 0 ? { sources: selection.sources } : {}),
+            },
+            presetId: selection.presetId,
+            variantId: selection.variantId,
+            modelLabel: selection.label,
+            pooling: v.pooling ?? selection.pooling,
+            flavor,
+            gpuLayers: v.gpuLayers ?? (flavor === 'cpu' || flavor === 'auto' ? 0 : 99),
+            ...(selection.queryPrefix !== undefined ? { queryPrefix: selection.queryPrefix } : {}),
+            ...(selection.documentPrefix !== undefined ? { documentPrefix: selection.documentPrefix } : {}),
+            provider: v.provider ?? inferProviderKind(v.endpoint),
+            providerExplicit: v.provider !== undefined,
+            apiKey: v.apiKey ?? (typeof process.env.DSH_MEMORY_API_KEY === 'string' ? process.env.DSH_MEMORY_API_KEY : ''),
+            endpoint: v.endpoint ?? 'http://127.0.0.1:8078/v1/embeddings',
+            model: v.model ?? selection.modelName,
+            dims: v.dims ?? selection.dims,
+            timeoutMs: v.timeoutMs ?? 1000,
+            writeTimeoutMs: v.writeTimeoutMs ?? 20000,
+            backfillTimeoutMs: v.backfillTimeoutMs ?? 60000,
+            backfillMaxChars: v.backfillMaxChars ?? 8000,
+            minScore: v.minScore ?? 0.5,
+            recallFallback: {
+                enabled: v.recallFallback?.enabled ?? true,
+                relax: v.recallFallback?.relax ?? 0.02,
+                noiseFloor: v.recallFallback?.noiseFloor ?? 0.42,
+            },
+            modelSha256: v.modelSha256 ?? '',
+            runtimeSha256: v.runtimeSha256,
+            backfillBatchSize: v.backfillBatchSize ?? 8,
+            compression: v.compression === 'int8' ? 'int8' : 'none',
+            cache: v.cache ?? true,
+            cacheDir: v.cacheDir ?? join(storeDir, 'embed-cache'),
+            keepAlive: v.keepAlive ?? true,
+            ann: {
+                enabled: v.ann?.enabled ?? true,
+                minSize: v.ann?.minSize ?? 2000,
+                prefer: v.ann?.prefer ?? 'auto',
+                ...(v.ann?.M !== undefined ? { M: v.ann.M } : {}),
+                ...(v.ann?.efConstruction !== undefined ? { efConstruction: v.ann.efConstruction } : {}),
+                ...(v.ann?.efSearch !== undefined ? { efSearch: v.ann.efSearch } : {}),
+            },
+            spawn: {
+                ...(v.spawn ?? {}),
+                enabled: v.spawn?.enabled ?? installed !== null,
+                ...(installed
+                    ? {
+                        exe: v.spawn?.exe ?? installed.exe,
+                        model: v.spawn?.model ?? installed.model,
+                        cwd: v.spawn?.cwd ?? installed.cwd,
+                        logFile: v.spawn?.logFile ?? installed.logFile,
+                    }
+                    : {}),
+                pooling: v.pooling ?? selection.pooling,
+                gpuLayers: v.gpuLayers ?? (flavor === 'cpu' || flavor === 'auto' ? 0 : 99),
+                port: v.spawn?.port ?? portOf(v.endpoint ?? 'http://127.0.0.1:8078/v1/embeddings') ?? 8078,
+            },
+        },
+        llm: {
+            enabled: config.retrieval?.llm?.enabled ?? true,
+            timeoutMs: config.retrieval?.llm?.timeoutMs ?? 4000,
+            dailyBudgetTokens: config.retrieval?.llm?.dailyBudgetTokens ?? 200000,
+            weight: config.retrieval?.llm?.weight ?? 0.6,
+            topN: config.retrieval?.llm?.topN ?? 6,
+            queryRewrite: config.retrieval?.llm?.queryRewrite ?? true,
+            queryRewriteFloor: config.retrieval?.llm?.queryRewriteFloor ?? 0.35,
+            rerankGate: config.retrieval?.llm?.rerankGate ?? true,
+            rerankGateGap: config.retrieval?.llm?.rerankGateGap ?? 0.12,
+            rerankGateTop: config.retrieval?.llm?.rerankGateTop ?? 0.85,
+            rerankTimeoutMs: Math.min(8000, Math.max(200, config.retrieval?.llm?.rerankTimeoutMs ?? 1500)),
+            rerankCooldownMs: Math.min(3600000, Math.max(1000, config.retrieval?.llm?.rerankCooldownMs ?? 300000)),
+        },
+        rerank: {
+            ...defaultHttpRerankConfig,
+            enabled: config.retrieval?.rerank?.enabled ?? defaultHttpRerankConfig.enabled,
+            endpoint: config.retrieval?.rerank?.endpoint ?? defaultHttpRerankConfig.endpoint,
+            model: config.retrieval?.rerank?.model ?? defaultHttpRerankConfig.model,
+            apiKey: config.retrieval?.rerank?.apiKey ?? defaultHttpRerankConfig.apiKey,
+            topN: config.retrieval?.rerank?.topN ?? defaultHttpRerankConfig.topN,
+            weight: Math.min(1, Math.max(0, config.retrieval?.rerank?.weight ?? defaultHttpRerankConfig.weight)),
+            timeoutMs: config.retrieval?.rerank?.timeoutMs ?? defaultHttpRerankConfig.timeoutMs,
+        },
+        maxRecordsPerScope: config.limits?.maxRecordsPerScope ?? 2000,
+        maxRecordsTotal: config.limits?.maxRecordsTotal ?? 0,
+        sessionScopeMaxAgeDays: config.limits?.sessionScopeMaxAgeDays ?? 1,
+        maxRecordChars: config.limits?.maxRecordChars ?? 4000,
+        security: {
+            encryptSecrets: config.security?.encryptSecrets ?? true,
+            keyFile: config.security?.keyFile ?? '',
+            encryptPii: config.security?.encryptPii ?? true,
+            encryptAll: config.security?.encryptAll ?? false,
+            encryptTags: [...new Set([
+                ...(config.security?.encryptTags ?? ['secret']),
+                ...((config.security?.encryptPii ?? true) ? ['pii'] : []),
+            ])],
+        },
+        secrets: {
+            enabled: config.secrets?.enabled ?? true,
+            mode: config.secrets?.mode ?? 'refuse',
+        },
+        strengthRanking: config.retrieval?.strengthRanking ?? true,
+        temporalWeighting: config.retrieval?.temporalWeighting ?? true,
+        semanticLayerBoost: Math.min(0.2, Math.max(0, config.retrieval?.semanticLayerBoost ?? 0.04)),
+        abstention: {
+            enabled: config.retrieval?.abstention?.enabled ?? true,
+            minLexRatio: Math.min(1, Math.max(0, config.retrieval?.abstention?.minLexRatio ?? 0.08)),
+            minVector: Math.min(1, Math.max(0, config.retrieval?.abstention?.minVector ?? 0.55)),
+            calibrate: config.retrieval?.abstention?.calibrate ?? true,
+        },
+        typedScoring: config.retrieval?.typedScoring ?? true,
+        bm25: {
+            enabled: config.retrieval?.bm25?.enabled ?? true,
+            k1: config.retrieval?.bm25?.k1 ?? 1.2,
+            b: config.retrieval?.bm25?.b ?? 0.75,
+            tagsWeight: config.retrieval?.bm25?.tagsWeight ?? 1.5,
+        },
+        fusion: {
+            enabled: config.retrieval?.fusion?.enabled ?? true,
+            k: config.retrieval?.fusion?.k ?? 60,
+            weights: {
+                lexical: config.retrieval?.fusion?.weights?.lexical ?? 1,
+                vector: config.retrieval?.fusion?.weights?.vector ?? 1,
+                expanded: config.retrieval?.fusion?.weights?.expanded ?? 0.6,
+            },
+            addCandidates: config.retrieval?.fusion?.addCandidates ?? false,
+        },
+        graphExpansion: {
+            enabled: config.retrieval?.graphExpansion?.enabled ?? true,
+            maxPerCommunity: config.retrieval?.graphExpansion?.maxPerCommunity ?? 3,
+            seedCount: config.retrieval?.graphExpansion?.seedCount ?? 6,
+            limit: config.retrieval?.graphExpansion?.limit ?? 8,
+            alpha: config.retrieval?.graphExpansion?.alpha ?? 0.85,
+            iterations: config.retrieval?.graphExpansion?.iterations ?? 24,
+            minRelative: config.retrieval?.graphExpansion?.minRelative ?? 0.08,
+            minRecords: config.retrieval?.graphExpansion?.minRecords ?? 6,
+            weight: config.retrieval?.graphExpansion?.weight ?? 0.8,
+        },
+        lexicalPrf: {
+            enabled: config.retrieval?.lexicalPrf?.enabled ?? true,
+            maxTerms: config.retrieval?.lexicalPrf?.maxTerms ?? 2,
+            maxDfRatio: config.retrieval?.lexicalPrf?.maxDfRatio ?? 0.5,
+            maxDf: config.retrieval?.lexicalPrf?.maxDf ?? 3,
+            weight: config.retrieval?.lexicalPrf?.weight ?? 0.6,
+            maxCandidates: config.retrieval?.lexicalPrf?.maxCandidates ?? 2,
+        },
+        variants: {
+            enabled: config.retrieval?.variants?.enabled ?? false,
+            maxVariants: config.retrieval?.variants?.maxVariants ?? 3,
+            maxNeighbors: config.retrieval?.variants?.maxNeighbors ?? 3,
+        },
+        expansion: {
+            enabled: config.retrieval?.expansion?.enabled ?? false,
+            beta: config.retrieval?.expansion?.beta ?? 0.35,
+        },
+        shaping: {
+            floor: config.retrieval?.finalFloor ?? 0.2,
+            dedupeThreshold: config.retrieval?.dedupeThreshold ?? 0.85,
+            mmr: config.retrieval?.mmr ?? true,
+            mmrLambda: config.retrieval?.mmrLambda ?? 0.7,
+            activationField: config.retrieval?.activationField ?? true,
+        },
+        dualProcess: {
+            enabled: config.retrieval?.dualProcess?.enabled ?? true,
+            minCoverage: Math.min(1, Math.max(0.5, config.retrieval?.dualProcess?.minCoverage ?? 0.9)),
+            minCandidates: Math.max(1, Math.floor(config.retrieval?.dualProcess?.minCandidates ?? 1)),
+            adaptive: config.retrieval?.dualProcess?.adaptive ?? true,
+        },
+        cognitive: {
+            hierarchy: {
+                enabled: config.cognitive?.hierarchy?.enabled ?? true,
+                minEpisodesPerDay: config.cognitive?.hierarchy?.minEpisodesPerDay ?? 3,
+                minDaysPerTopic: config.cognitive?.hierarchy?.minDaysPerTopic ?? 2,
+                minTopicsPerGlobal: config.cognitive?.hierarchy?.minTopicsPerGlobal ?? 2,
+                maxChars: config.cognitive?.hierarchy?.maxChars ?? 400,
+                maxDays: config.cognitive?.hierarchy?.maxDays ?? 30,
+                llm: config.cognitive?.hierarchy?.llm ?? true,
+            },
+            mergeEnabled: config.cognitive?.merge?.enabled ?? true,
+            mergeThreshold: config.cognitive?.merge?.threshold ?? 0.92,
+            conflictEnabled: config.cognitive?.conflict?.enabled ?? true,
+            conflictMinSimilarity: config.cognitive?.conflict?.minSimilarity ?? 0.75,
+            conflictInvalidation: config.cognitive?.conflict?.invalidation ?? 'balanced',
+            dormantAfterDays: config.cognitive?.lifecycle?.dormantAfterDays ?? 30,
+            dormantMaxImportance: config.cognitive?.lifecycle?.dormantMaxImportance ?? 0.3,
+            tombstoneDays: config.cognitive?.lifecycle?.tombstoneDays ?? 30,
+            archiveLowValue: config.cognitive?.lifecycle?.archiveLowValue ?? true,
+            archiveLowValueAfterDays: config.cognitive?.lifecycle?.archiveLowValueAfterDays ?? 14,
+            archiveLowValueUtility: config.cognitive?.lifecycle?.archiveLowValueUtility ?? 0.3,
+            archiveLowValueMaxImportance: config.cognitive?.lifecycle?.archiveLowValueMaxImportance ?? 0.5,
+            consolidationEnabled: config.cognitive?.consolidation?.enabled ?? true,
+            consolidationThreshold: config.cognitive?.consolidation?.threshold ?? 0.9,
+            consolidationMaxClusters: config.cognitive?.consolidation?.maxClusters ?? 2,
+            consolidationLexicalFallback: config.cognitive?.consolidation?.lexicalFallback ?? true,
+            consolidationLexicalThreshold: config.cognitive?.consolidation?.lexicalThreshold ?? 0.8,
+            arbiterEnabled: config.cognitive?.arbiter?.enabled ?? true,
+            arbiterShadow: config.cognitive?.arbiter?.shadow ?? false,
+            arbiterNoopThreshold: config.cognitive?.arbiter?.noopThreshold ?? 0.92,
+            arbiterUpdateThreshold: config.cognitive?.arbiter?.updateThreshold ?? 0.75,
+            arbiterNoveltyFloor: config.cognitive?.arbiter?.noveltyFloor ?? 0.15,
+            arbiterSameKindOnly: config.cognitive?.arbiter?.sameKindOnly ?? true,
+            arbiterMaxCandidates: config.cognitive?.arbiter?.maxCandidates ?? 200,
+            kernel: {
+                activation: {
+                    retention: config.cognitive?.kernel?.activation?.retention ?? 0.5,
+                    utility: config.cognitive?.kernel?.activation?.utility ?? 0.3,
+                    importance: config.cognitive?.kernel?.activation?.importance ?? 0.4,
+                    association: config.cognitive?.kernel?.activation?.association ?? 0.08,
+                    goal: config.cognitive?.kernel?.activation?.goal ?? 0.05,
+                    confidence: config.cognitive?.kernel?.activation?.confidence ?? 0.15,
+                    superseded: config.cognitive?.kernel?.activation?.superseded ?? 0.3,
+                    interference: config.cognitive?.kernel?.activation?.interference ?? 0.8,
+                },
+                surprise: {
+                    predictionError: config.cognitive?.kernel?.surprise?.predictionError ?? 0.5,
+                    goalRelevance: config.cognitive?.kernel?.surprise?.goalRelevance ?? 0.3,
+                    evidenceStrength: config.cognitive?.kernel?.surprise?.evidenceStrength ?? 0.2,
+                    threshold: config.cognitive?.kernel?.surprise?.threshold ?? 0.35,
+                },
+                replay: {
+                    utility: config.cognitive?.kernel?.replay?.utility ?? 1,
+                    instability: config.cognitive?.kernel?.replay?.instability ?? 0.65,
+                    conflict: config.cognitive?.kernel?.replay?.conflict ?? 0.8,
+                    recency: config.cognitive?.kernel?.replay?.recency ?? 0.5,
+                    importance: config.cognitive?.kernel?.replay?.importance ?? 0.4,
+                },
+                resolve: {
+                    evidenceWeight: config.cognitive?.kernel?.resolve?.evidenceWeight ?? 0.45,
+                    credibilityWeight: config.cognitive?.kernel?.resolve?.credibilityWeight ?? 0.35,
+                    timeWeight: config.cognitive?.kernel?.resolve?.timeWeight ?? 0.2,
+                    invalidateThreshold: config.cognitive?.kernel?.resolve?.invalidateThreshold ?? 0.6,
+                    keepThreshold: config.cognitive?.kernel?.resolve?.keepThreshold ?? 0.4,
+                    highContradiction: config.cognitive?.kernel?.resolve?.highContradiction ?? 0.75,
+                    lowContradiction: config.cognitive?.kernel?.resolve?.lowContradiction ?? 0.5,
+                },
+            },
+        },
+        analysis: {
+            auto: config.analysis?.auto ?? true,
+            autoAdjudicate: config.analysis?.autoAdjudicate ?? true,
+            autoConfirmThreshold: config.analysis?.autoConfirmThreshold ?? 0.75,
+            autoIgnoreBelow: config.analysis?.autoIgnoreBelow
+                ?? Math.max(0, (config.analysis?.autoConfirmThreshold ?? 0.75) - 0.2),
+            autoRunIntervalMinutes: config.analysis?.autoRunIntervalMinutes ?? 15,
+            expansion: config.analysis?.expansion ?? true,
+            conflictMinSimilarity: Math.min(1, Math.max(0, config.analysis?.conflictMinSimilarity ?? 0.6)),
+            conflictLlmReview: config.analysis?.conflictLlmReview ?? true,
+            maxConflicts: Math.max(20, Math.floor(config.analysis?.maxConflicts ?? 500)),
+        },
+        backup: {
+            enabled: config.backup?.enabled ?? true,
+            intervalHours: Math.max(1, config.backup?.intervalHours ?? 24),
+            keep: Math.max(1, Math.floor(config.backup?.keep ?? 14)),
+        },
+    };
+}
+export interface PanelSearchHit {
+    record: MemoryRecord;
+    score: number;
+    trace?: SearchTrace;
+    fastPath?: boolean;
+    activation?: Record<string, number>;
+}
+export interface PanelSearchResult {
+    hits: PanelSearchHit[];
+    mode: 'vector' | 'lexical';
+    reason?: 'vector-disabled' | 'no-vectors' | 'no-records' | 'embed-failed';
+    embedded: number;
+    total: number;
+    diagnostics?: SearchDiagnostics;
+}
+export interface VisibilityPolicyView {
+    level: VisibilityLevel;
+    scopes: VisibilityRule[];
+    source: 'explicit' | 'inherited' | 'default';
+}
+export interface ScopeCatalogEntry {
+    scope: MemoryScope;
+    name?: string;
+    description?: string;
+    origin: ScopeOrigin;
+    records?: number;
+    inScope: boolean;
+    readable: boolean;
+    writable: boolean;
+    canRequestRead: boolean;
+    canRequestWrite: boolean;
+    accessStatus: 'default' | 'read-only' | 'read-write' | 'restricted' | 'unavailable' | 'archived';
+    updatedAt: number;
+    archived?: boolean;
+    archivedKind?: 'session' | 'project';
+    blocked?: boolean;
+    blockedLevel?: BlockLevel;
+    initialRecords?: Array<{
+        id: string;
+        kind: string;
+        content: string;
+        truncated?: boolean;
+    }>;
+}
+export type VisibilityAction = 'read' | 'write' | 'delete';
+export interface VisibilityApprovalItem {
+    id: string;
+    scope: string;
+    kind: string;
+    content: string;
+    tags: string[];
+    importance: number;
+    updatedAt: number;
+    reason: 'scope' | 'kind' | 'hook';
+    grantPermission?: GrantPermission;
+}
+export interface VisibilityApprovalView {
+    id: string;
+    sessionId: string;
+    tool: string;
+    action: VisibilityAction;
+    query: string;
+    description?: string;
+    mode?: ApprovalMode;
+    items: VisibilityApprovalItem[];
+    createdAt: number;
+    expiresAt: number;
+}
+export interface VisibilityApprovalPresence {
+    id: string;
+    sessionId: string;
+    tool: string;
+    action: VisibilityAction;
+    mode?: ApprovalMode;
+    createdAt: number;
+    expiresAt: number;
+}
+export type VisibilityApprovalOutcome = 'allowed-once' | 'rejected' | 'timeout' | 'unavailable';
+export type ScopeGrantRequestStatus = 'granted' | 'already-allowed' | 'already-granted' | 'not-requestable' | 'unavailable' | 'denied' | 'timeout' | 'approval-unavailable';
+export interface ScopeGrantRequestItemResult {
+    scope: MemoryScope;
+    permission: GrantPermission;
+    status: ScopeGrantRequestStatus;
+    reason?: string;
+}
+export interface ScopeGrantRequestResult {
+    results: ScopeGrantRequestItemResult[];
+    outcome?: VisibilityApprovalOutcome | 'unavailable';
+    grants: ScopeGrant[];
+}
+export interface VisibilityApprovalAnswer {
+    outcome: VisibilityApprovalOutcome;
+    allowedIds?: string[];
+}
+export function normalizeApprovalAnswer(raw: unknown): VisibilityApprovalAnswer {
+    if (typeof raw === 'string') {
+        const outcome: VisibilityApprovalOutcome = raw === 'allowed-once' || raw === 'rejected' || raw === 'timeout'
+            ? raw
+            : 'rejected';
+        return { outcome };
+    }
+    if (raw !== null && typeof raw === 'object') {
+        const item = raw as {
+            outcome?: unknown;
+            allowedIds?: unknown;
+        };
+        const outcome: VisibilityApprovalOutcome = item.outcome === 'allowed-once' || item.outcome === 'rejected' || item.outcome === 'timeout'
+            ? item.outcome
+            : 'rejected';
+        const ids = Array.isArray(item.allowedIds)
+            ? [...new Set(item.allowedIds.map(String).filter((id) => id !== ''))]
+            : undefined;
+        return ids !== undefined ? { outcome, allowedIds: ids } : { outcome };
+    }
+    return { outcome: 'rejected' };
+}
+export interface MemoryBlockTarget {
+    scope?: string;
+    id?: string;
+}
+export interface MemoryBlockRequest extends MemoryBlockTarget {
+    level?: BlockLevel;
+    reason?: string;
+    description?: string;
+    tool?: string;
+    signal?: AbortSignal;
+    approvedBy?: 'user';
+}
+export interface MemoryBlockResult {
+    outcome: 'blocked' | 'rejected' | 'timeout' | 'unavailable';
+    blocks: MemoryBlock[];
+    records: Array<{
+        id: string;
+        scope: string;
+        kind: string;
+    }>;
+    approvalId?: string;
+    containsRule?: boolean;
+}
+export interface MemoryBlockView {
+    id: string;
+    level: BlockLevel;
+    scope?: string;
+    recordId?: string;
+    prefix?: string;
+    recordKind?: string;
+    createdAt: number;
+    createdBy: string;
+    reason?: string;
+}
+interface PendingVisibilityApproval extends VisibilityApprovalView {
+    resolve(answer: VisibilityApprovalAnswer): void;
+    timer: ReturnType<typeof setTimeout> | undefined;
+}
+const VISIBILITY_APPROVAL_TTL_MS = 5 * 60000;
+const VISIBILITY_APPROVAL_MAX_ITEMS = 20;
+const ARCHIVE_RECONCILE_INTERVAL_MS = 5000;
+export const DEFAULT_VISIBILITY_LEVEL: VisibilityLevel = 'normal';
+function isCandidateRecord(record: MemoryRecord): boolean {
+    return (record as MemoryRecord & { candidate?: unknown }).candidate === true;
+}
+export interface AbstentionCalibration {
+    samples: number;
+    llmJudged: number;
+    baseline: {
+        minLexRatio: number;
+        minVector: number;
+        accuracy: number;
+    };
+    chosen: {
+        minLexRatio: number;
+        minVector: number;
+        accuracy: number;
+        f1: number;
+    } | null;
+    applied: boolean;
+}
+export class LocalMemoryService implements MemoryServiceApi {
+    linkMemories(input: { from: string; to: string; relation: LinkRelation; note?: string }): { link: MemoryLink; created: boolean } {
+        const from = this.findById(input.from);
+        const to = this.findById(input.to);
+        if (from === undefined || to === undefined) {
+            throw memoryError('LINK_UNKNOWN', `关联两端必须都存在：${from === undefined ? input.from : input.to} 找不到`);
+        }
+        if (input.from === input.to)
+            throw memoryError('LINK_SELF', '不能把一条记忆关联到它自己');
+        const result = this.links.add(input);
+        this.markCapabilityChange('links:add');
+        return result;
+    }
+    linksOf(id: string): readonly MemoryLink[] {
+        return this.links.of(id);
+    }
+    timeline(input: { since?: number; until?: number; scopes?: string[]; limit?: number; agent?: unknown } = {}): Array<{ id: string; scope: string; kind: string; action: 'created' | 'updated' | 'corrected' | 'deleted'; at: number; summary: string }> {
+        this.discoverScopes();
+        const visibleFilter = input.agent !== undefined ? this.visibilityFilterFor(input.agent) : undefined;
+        const since = input.since;
+        const until = input.until;
+        const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
+        const wanted = input.scopes === undefined ? undefined : new Set(input.scopes.map((scope) => this.canonicalScope(scope)));
+        const out: Array<{ id: string; scope: string; kind: string; action: 'created' | 'updated' | 'corrected' | 'deleted'; at: number; summary: string }> = [];
+        for (const store of this.store.allScopes()) {
+            if (wanted !== undefined && !wanted.has(store.scope))
+                continue;
+            for (const record of store.records.values()) {
+                if (visibleFilter !== undefined && !visibleFilter(record.scope, record.kind))
+                    continue;
+                const at = record.updatedAt ?? record.createdAt ?? 0;
+                if (since !== undefined && at < since)
+                    continue;
+                if (until !== undefined && at > until)
+                    continue;
+                const action = isTombstonedRecord(record) ? 'deleted'
+                    : record.supersedes !== undefined ? 'corrected'
+                        : record.createdAt === record.updatedAt ? 'created' : 'updated';
+                out.push({
+                    id: record.id,
+                    scope: record.scope,
+                    kind: record.kind,
+                    action,
+                    at,
+                    summary: record.content.replace(/\s+/g, ' ').slice(0, 80),
+                });
+            }
+        }
+        out.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
+        return out.slice(0, limit);
+    }
+    diffRecord(id: string, agent?: unknown): { versions: Array<{ id: string; at: number; kind: string; importance: number; tags: string[]; content: string }>; chain: string[] } {
+        this.discoverScopes();
+        const visibleFilter = agent !== undefined ? this.visibilityFilterFor(agent) : undefined;
+        const visible = (record: MemoryRecord): boolean => visibleFilter === undefined || visibleFilter(record.scope, record.kind);
+        const first = this.findById(id);
+        if (first !== undefined && !visible(first))
+            throw memoryError('VISIBILITY_ABSOLUTE', `记录 ${id} 不在本会话的可见范围内`);
+        const versions: Array<{ id: string; at: number; kind: string; importance: number; tags: string[]; content: string }> = [];
+        const chain: string[] = [];
+        const seen = new Set<string>();
+        let current = this.findById(id);
+        while (current !== undefined && !seen.has(current.id)) {
+            seen.add(current.id);
+            chain.push(current.id);
+            versions.push({
+                id: current.id,
+                at: current.updatedAt,
+                kind: current.kind,
+                importance: current.importance,
+                tags: Array.isArray(current.tags) ? current.tags.map(String) : [],
+                content: current.content,
+            });
+            const previousId = current.supersedes;
+            const previous = previousId === undefined ? undefined : this.findById(previousId);
+            current = previous !== undefined && visible(previous) ? previous : undefined;
+        }
+        chain.reverse();
+        versions.reverse();
+        return { versions, chain };
+    }
+    recordPanelAction(action: string, detail: Record<string, unknown> = {}): void {
+        this.auditLog.append(action, detail);
+    }
+    panelAudit(limit = 50): Array<{ seq: number; at: number; actor: string; action: string; detail: Record<string, unknown> }> {
+        return this.auditLog.list(limit).map((entry) => ({ seq: entry.seq, at: entry.at, actor: entry.actor, action: entry.action, detail: entry.detail }));
+    }
+    verifyPanelAudit(): { ok: boolean; entries: number; legacy: number; error?: string } {
+        const base = this.auditLog.verify();
+        if (!base.ok)
+            return base;
+        const anchor = this.auditLog.verifyAnchor();
+        if (!anchor.ok)
+            return { ...base, ok: false, ...(anchor.error !== undefined ? { error: anchor.error } : {}) };
+        return base;
+    }
+    pinRecord(id: string, pinned = true): MemoryRecord {
+        this.discoverScopes();
+        const record = this.findById(id);
+        if (record === undefined)
+            throw memoryError('RECORD_NOT_FOUND', `记忆 ${id} 不存在`);
+        const target = this.store.scope(record.scope).records.get(record.id);
+        if (target === undefined)
+            throw memoryError('RECORD_NOT_FOUND', `记忆 ${id} 不在可写作用域里`);
+        if (pinned)
+            (target as { pinned?: boolean }).pinned = true;
+        else
+            delete (target as { pinned?: boolean }).pinned;
+        this.store.scheduleFlush();
+        return target;
+    }
+    private fusionWeightsFile(): string {
+        return join(this.cfg.storeDir, 'fusion-weights.json');
+    }
+    private ensureFusionStats(): void {
+        if (this.fusionStatsLoaded)
+            return;
+        this.fusionStatsLoaded = true;
+        if (!existsSync(this.fusionWeightsFile()))
+            return;
+        try {
+            const raw = JSON.parse(readFileSync(this.fusionWeightsFile(), 'utf8')) as { stats?: Record<FusionChannel, ChannelStats> };
+            if (raw.stats !== undefined) {
+                const base = emptyStats();
+                for (const channel of ['lexical', 'vector', 'graph'] as FusionChannel[]) {
+                    const stat = raw.stats[channel];
+                    if (stat !== undefined && Number.isFinite(stat.hits) && Number.isFinite(stat.pulls)) {
+                        base[channel] = { hits: Math.max(0, Math.floor(stat.hits)), pulls: Math.max(0, Math.floor(stat.pulls)) };
+                    }
+                }
+                this.fusionStats = base;
+            }
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:fusion-load', error); }
+    }
+    fusionWeights(): FusionWeights {
+        this.ensureFusionStats();
+        return weightsFromStats(this.fusionStats);
+    }
+    recordFusionFeedback(ranks: ReadonlyMap<string, Partial<Record<FusionChannel, number>>>, usedIds: readonly string[]): void {
+        this.ensureFusionStats();
+        const next = updateStats(this.fusionStats, ranks, usedIds);
+        const changed = JSON.stringify(next) !== JSON.stringify(this.fusionStats);
+        this.fusionStats = next;
+        if (!changed)
+            return;
+        try {
+            writeFileSync(this.fusionWeightsFile(), JSON.stringify({ stats: next, updatedAt: Date.now() }, null, 2), 'utf8');
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:fusion-save', error); }
+    }
+    private dualProcessStatsFile(): string {
+        return join(this.cfg.storeDir, 'dual-process-stats.json');
+    }
+    private ensureDualProcessStats(): void {
+        if (this.dualProcessStatsLoaded)
+            return;
+        this.dualProcessStatsLoaded = true;
+        const file = this.dualProcessStatsFile();
+        if (!existsSync(file))
+            return;
+        try {
+            const raw = JSON.parse(readFileSync(file, 'utf8')) as {
+                observations?: unknown;
+            };
+            this.dualProcessObservations = normalizeDualProcessObservations(raw.observations, Date.now());
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:dual-process-load', error); }
+    }
+    private persistDualProcessStats(): void {
+        try {
+            mkdirSync(dirname(this.dualProcessStatsFile()), { recursive: true });
+            writeFileSync(this.dualProcessStatsFile(), `${JSON.stringify({ version: 1, observations: this.dualProcessObservations, updatedAt: Date.now() }, null, 2)}\n`, 'utf8');
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:dual-process-save', error); }
+    }
+    dualProcessStats(now = Date.now()): DualProcessStats {
+        this.ensureDualProcessStats();
+        return computeDualProcessStats(this.dualProcessObservations, this.cfg.dualProcess.minCoverage, now);
+    }
+    private effectiveDualProcessMinCoverage(now: number): number {
+        if (!this.cfg.dualProcess.adaptive)
+            return this.cfg.dualProcess.minCoverage;
+        return this.dualProcessStats(now).effectiveMinCoverage;
+    }
+    private rememberDualProcessPaths(ids: readonly string[], path: DualRetrievalPath, at: number): void {
+        if (!this.cfg.dualProcess.enabled || !this.cfg.dualProcess.adaptive || !this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return;
+        if (ids.length === 0)
+            return;
+        for (const [id, entry] of this.dualProcessTrace) {
+            if (at - entry.at > DUAL_PROCESS_TRACE_TTL_MS)
+                this.dualProcessTrace.delete(id);
+        }
+        for (const id of ids)
+            this.dualProcessTrace.set(id, { path, at });
+        while (this.dualProcessTrace.size > 5000) {
+            const first = this.dualProcessTrace.keys().next();
+            if (first.done === true)
+                break;
+            this.dualProcessTrace.delete(first.value);
+        }
+    }
+    async runReplayPass(options: { force?: boolean; budget?: number; now?: number } = {}): Promise<{ ran: boolean; abstracted: string[]; consolidated: string[]; hierarchized: string[]; nextAt: number }> {
+        const now = options.now ?? Date.now();
+        const interval = 24 * 3600 * 1000;
+        const file = join(this.cfg.storeDir, 'replay.json');
+        let last = 0;
+        try {
+            if (existsSync(file)) {
+                const raw = JSON.parse(readFileSync(file, 'utf8')) as { lastAt?: number };
+                if (typeof raw.lastAt === 'number')
+                    last = raw.lastAt;
+            }
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:replay-load', error); }
+        if (options.force !== true && now - last < interval) {
+            return { ran: false, abstracted: [], consolidated: [], hierarchized: [], nextAt: last + interval };
+        }
+        const hierarchized = this.cfg.cognitive.hierarchy.enabled && this.cfg.cognitive.consolidationEnabled
+            ? (await this.consolidateHierarchy()).created
+            : [];
+        const consolidated = this.consolidateNow().created;
+        const abstracted = (await this.abstractMemories()).created;
+        try {
+            writeFileSync(file, JSON.stringify({ lastAt: now, budget: options.budget ?? 200 }), 'utf8');
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:replay-save', error); }
+        return { ran: true, abstracted, consolidated, hierarchized, nextAt: now + interval };
+    }
+    setWorkingSet(ids: readonly string[], sessionId = 'default'): WorkingSetState {
+        return this.workingSets.set(sessionId, ids);
+    }
+    touchWorkingSet(ids: readonly string[], sessionId = 'default'): WorkingSetState {
+        return this.workingSets.touch(sessionId, ids);
+    }
+    workingSetIds(sessionId = 'default'): string[] {
+        return this.workingSets.get(sessionId)?.ids ?? [];
+    }
+    workingSetRecords(sessionId = 'default'): MemoryRecord[] {
+        const state = this.workingSets.get(sessionId);
+        if (state === undefined)
+            return [];
+        const records = this.getByIds(state.ids);
+        const order = new Map(state.ids.map((id, index) => [id, index]));
+        const now = Date.now();
+        const activationOf = (id: string): number => workingSetActivation(state.activatedAt?.[id] ?? state.updatedAt, now);
+        return records.sort((a, b) => activationOf(b.id) - activationOf(a.id) || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    }
+    workingSetActivations(sessionId = 'default', now = Date.now()): Record<string, number> {
+        const state = this.workingSets.get(sessionId);
+        if (state === undefined)
+            return {};
+        const out: Record<string, number> = {};
+        for (const id of state.ids)
+            out[id] = workingSetActivation(state.activatedAt?.[id] ?? state.updatedAt, now);
+        return out;
+    }
+    clearWorkingSet(sessionId = 'default'): boolean {
+        return this.workingSets.clear(sessionId);
+    }
+    async consolidateHierarchy(scope?: string): Promise<{ created: string[]; daily: number; topic: number; global: number }> {
+        this.discoverScopes();
+        const wanted = scope === undefined ? undefined : this.canonicalScope(scope);
+        const now = Date.now();
+        const retired = new Set(this.supersededIds());
+        const records: HierarchyRecord[] = [];
+        const latestSummaryByKey = new Map<string, MemoryRecord>();
+        let backfilled = false;
+        const isNewerSummary = (candidate: MemoryRecord, current: MemoryRecord): boolean => {
+            const candidateAt = candidate.updatedAt ?? candidate.createdAt ?? 0;
+            const currentAt = current.updatedAt ?? current.createdAt ?? 0;
+            return candidateAt > currentAt || (candidateAt === currentAt && (candidate.createdAt ?? 0) > (current.createdAt ?? 0));
+        };
+        for (const store of this.store.allScopes()) {
+            if (wanted !== undefined && store.scope !== wanted)
+                continue;
+            for (const rec of [...store.records.values()]) {
+                if (rec.id === undefined || retired.has(rec.id) || !isRecordVisible(rec, { now }))
+                    continue;
+                const tags = (rec.tags ?? []).map((tag) => String(tag));
+                const lowerTags = tags.map((tag) => tag.toLowerCase());
+                const isSummary = lowerTags.includes('daily') || lowerTags.includes('topic') || lowerTags.includes('global');
+                if (!isSummary) {
+                    records.push(rec as HierarchyRecord);
+                    continue;
+                }
+                const key = deriveHierarchyKey({ scope: rec.scope, content: rec.content, tags, hierarchyKey: rec.hierarchyKey });
+                if (key === undefined)
+                    continue;
+                let current = rec;
+                if (rec.hierarchyKey !== key) {
+                    current = { ...rec, hierarchyKey: key };
+                    store.insert(current);
+                    backfilled = true;
+                }
+                const previous = latestSummaryByKey.get(key);
+                if (previous === undefined || isNewerSummary(current, previous))
+                    latestSummaryByKey.set(key, current);
+            }
+        }
+        if (backfilled)
+            this.store.scheduleFlush();
+        const config = this.cfg.cognitive.hierarchy;
+        const sensitiveTags = this.cfg.security.encryptTags;
+        const created: string[] = [];
+        let createdDaily = 0;
+        let createdTopic = 0;
+        let createdGlobal = 0;
+        const summaryPlan = (record: MemoryRecord, key: string): HierarchyPlan => ({
+            scope: record.scope ?? 'global',
+            kind: record.kind === 'fact' ? 'fact' : 'note',
+            content: record.content ?? '',
+            tags: record.tags ?? [],
+            importance: typeof record.importance === 'number' ? record.importance : 0.5,
+            sourceIds: Array.isArray(record.consolidatedFrom) ? record.consolidatedFrom.map(String) : [],
+            hierarchyKey: key,
+        });
+        const createOrReuse = async (plan: HierarchyPlan, existing: MemoryRecord | undefined, sources: string[]): Promise<{
+            id: string;
+            created: boolean;
+        }> => {
+            if (existing !== undefined && existing.content === plan.content && existing.id !== undefined) {
+                const existingTags = (existing.tags ?? []).map(String);
+                const mergedTags = [...new Set([...existingTags, ...plan.tags.map(String)])];
+                const existingSources = Array.isArray(existing.consolidatedFrom) ? existing.consolidatedFrom.map(String) : [];
+                const mergedSources = [...new Set([...existingSources, ...sources])];
+                if (mergedTags.length !== existingTags.length || mergedSources.length !== existingSources.length) {
+                    this.store.scope(existing.scope).insert({
+                        ...existing,
+                        tags: mergedTags,
+                        ...(mergedSources.length > 0 ? { consolidatedFrom: mergedSources } : {}),
+                    });
+                    this.store.scheduleFlush();
+                }
+                for (const sourceId of sources)
+                    this.links.add({ from: existing.id, to: sourceId, relation: 'part_of' });
+                return { id: existing.id, created: false };
+            }
+            const record = await this.save({
+                scope: plan.scope,
+                kind: plan.kind,
+                content: plan.content,
+                tags: plan.tags,
+                importance: plan.importance,
+                source: { origin: 'consolidation' },
+                ...(plan.hierarchyKey !== undefined ? { hierarchyKey: plan.hierarchyKey } : {}),
+                ...(existing !== undefined && existing.id !== undefined ? { supersedes: existing.id } : {}),
+                ...(sources.length > 0 ? { consolidatedFrom: sources } : {}),
+            } as never);
+            created.push(record.id);
+            for (const sourceId of sources)
+                this.links.add({ from: record.id, to: sourceId, relation: 'part_of' });
+            return { id: record.id, created: true };
+        };
+        const dailyPlans = planDailySummaries(records, {
+            minEpisodes: config.minEpisodesPerDay,
+            maxChars: config.maxChars,
+            maxDays: config.maxDays,
+            now,
+            sensitiveTags,
+        });
+        if (config.llm && this.cfg.llm.enabled && this.llmInvoke !== null) {
+            const contentById = new Map<string, string>();
+            for (const record of records) {
+                if (record.id !== undefined && typeof record.content === 'string')
+                    contentById.set(record.id, record.content);
+            }
+            for (const plan of dailyPlans) {
+                const sources = plan.sourceIds
+                    .map((id) => contentById.get(id))
+                    .filter((text): text is string => typeof text === 'string' && text.trim() !== '');
+                if (sources.length === 0)
+                    continue;
+                const improved = await this.summarizeHierarchyWithLlm(plan, sources, config.maxChars);
+                if (improved !== undefined)
+                    plan.content = improved;
+            }
+        }
+        const allDailyPlans: HierarchyPlan[] = [];
+        const allDailyIds: string[] = [];
+        const dailyKeys = new Set<string>();
+        for (const plan of dailyPlans) {
+            if (plan.hierarchyKey === undefined)
+                continue;
+            const result = await createOrReuse(plan, latestSummaryByKey.get(plan.hierarchyKey), plan.sourceIds);
+            allDailyPlans.push(plan);
+            allDailyIds.push(result.id);
+            dailyKeys.add(plan.hierarchyKey);
+            if (result.created)
+                createdDaily += 1;
+        }
+        const existingDailyKeys = [...latestSummaryByKey.keys()].filter((key) => key.startsWith('daily:') && !dailyKeys.has(key)).sort();
+        for (const key of existingDailyKeys) {
+            const existing = latestSummaryByKey.get(key);
+            if (existing === undefined || existing.id === undefined)
+                continue;
+            allDailyPlans.push(summaryPlan(existing, key));
+            allDailyIds.push(existing.id);
+            dailyKeys.add(key);
+        }
+        const topicPlans = allDailyPlans.length > 0
+            ? planTopicSummaries(allDailyPlans, { minDays: config.minDaysPerTopic, maxChars: config.maxChars, sensitiveTags })
+            : [];
+        const allTopicPlans: HierarchyPlan[] = [];
+        const allTopicIds: string[] = [];
+        const topicKeys = new Set<string>();
+        for (const plan of topicPlans) {
+            if (plan.hierarchyKey === undefined)
+                continue;
+            const sources = (plan.sourceIndexes ?? [])
+                .map((index) => allDailyIds[index] ?? '')
+                .filter((id): id is string => id !== '');
+            const result = await createOrReuse(plan, latestSummaryByKey.get(plan.hierarchyKey), sources);
+            allTopicPlans.push(plan);
+            allTopicIds.push(result.id);
+            topicKeys.add(plan.hierarchyKey);
+            if (result.created)
+                createdTopic += 1;
+        }
+        const existingTopicKeys = [...latestSummaryByKey.keys()].filter((key) => key.startsWith('topic:') && !topicKeys.has(key)).sort();
+        for (const key of existingTopicKeys) {
+            const existing = latestSummaryByKey.get(key);
+            if (existing === undefined || existing.id === undefined)
+                continue;
+            allTopicPlans.push(summaryPlan(existing, key));
+            allTopicIds.push(existing.id);
+            topicKeys.add(key);
+        }
+        const globalPlans = allTopicPlans.length > 0
+            ? planGlobalSummaries(allTopicPlans, { minTopics: config.minTopicsPerGlobal, maxChars: config.maxChars, sensitiveTags })
+            : [];
+        for (const plan of globalPlans) {
+            if (plan.hierarchyKey === undefined)
+                continue;
+            const sources = (plan.sourceIndexes ?? [])
+                .map((index) => allTopicIds[index] ?? '')
+                .filter((id): id is string => id !== '');
+            const result = await createOrReuse(plan, latestSummaryByKey.get(plan.hierarchyKey), sources);
+            if (result.created)
+                createdGlobal += 1;
+        }
+        return { created, daily: createdDaily, topic: createdTopic, global: createdGlobal };
+    }
+
+    private async summarizeHierarchyWithLlm(plan: HierarchyPlan, sources: readonly string[], maxChars: number): Promise<string | undefined> {
+        const invoke = this.llmInvoke;
+        if (invoke === null || !this.cfg.llm.enabled)
+            return undefined;
+        try {
+            const material = sources
+                .slice(0, 20)
+                .map((text) => `- ${redactSecrets(text).slice(0, 300)}`)
+                .join('\n');
+            const text = await invoke({
+                system: '你是记忆摘要器，只输出摘要正文。',
+                prompt: [
+                    `请把下面这组记忆压缩成一条不超过 ${maxChars} 字的中文摘要，保留关键实体、数字、路径与结论，不要编造。`,
+                    ...(plan.hierarchyKey !== undefined ? [`分组键：${plan.hierarchyKey}`] : []),
+                    material,
+                ].join('\n'),
+                signal: AbortSignal.timeout(Math.max(1000, this.cfg.llm.timeoutMs * 2)),
+            });
+            const summary = String(text ?? '').replace(/\s+/g, ' ').trim();
+            if (summary === '')
+                return undefined;
+            return summary.slice(0, Math.max(20, maxChars));
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:hierarchy-llm', error);
+            return undefined;
+        }
+    }
+    async abstractMemories(scope?: string): Promise<{ plans: AbstractionPlan[]; created: string[] }> {
+        this.discoverScopes();
+        const wanted = scope === undefined ? undefined : this.canonicalScope(scope);
+        const now = Date.now();
+        const retired = new Set(this.supersededIds());
+        const records: MemoryRecord[] = [];
+        for (const scopeStore of this.store.allScopes()) {
+            if (wanted !== undefined && scopeStore.scope !== wanted)
+                continue;
+            for (const record of scopeStore.records.values()) {
+                if (retired.has(record.id) || !isRecordVisible(record, { now }))
+                    continue;
+                records.push(record);
+            }
+        }
+        const plans = planAbstractions(records);
+        const created: string[] = [];
+        const existing = new Set(records.filter((record) => Array.isArray(record.tags) && record.tags.includes('abstracted')).map((record) => record.content));
+        for (const plan of plans) {
+            if (existing.has(plan.content))
+                continue;
+            try {
+                const record = await this.save({
+                    scope: plan.scope,
+                    kind: 'fact',
+                    content: plan.content,
+                    tags: ['abstracted'],
+                    importance: plan.importance,
+                    source: { origin: 'consolidation' },
+                } as MemorySaveInput);
+                const id = record.id;
+                if (typeof id !== 'string' || id === '')
+                    continue;
+                for (const sourceId of plan.sourceIds)
+                    this.links.add({ from: sourceId, to: id, relation: 'part_of' });
+                created.push(id);
+            }
+            catch (error) { noteError('source/memory-local/src/index.ts:abstract', error); }
+        }
+        return { plans, created };
+    }
+    errorStats(): { total: number; ops: Array<{ op: string; count: number; lastMessage: string; lastAt: number }> } {
+        return errorCounterSnapshot();
+    }
+    repairStore(options: RepairOptions = {}): RepairReport {
+        const report = repairRoot(this.cfg.storeDir, { ...options, mode: options.mode ?? 'check' });
+        if (report.fixed)
+            this.discoverScopes();
+        return report;
+    }
+    retrievalDiagnostics(): { mode: 'vector' | 'lexical' | 'none'; vectorEnabled: boolean; vectorConfigured: boolean; vectorHealthy: boolean; warming: boolean } {
+        const warmElapsed = this.embedServerWarmSince === null ? 0 : Date.now() - this.embedServerWarmSince;
+        return {
+            mode: this.lastSearchModeValue,
+            vectorEnabled: this.cfg.vector.enabled,
+            vectorConfigured: this.cfg.vector.configured,
+            vectorHealthy: this.embed.isHealthy,
+            warming: this.cfg.vector.enabled && this.cfg.vector.configured && this.cfg.vector.spawnConfigured
+                && this.embedServer !== null && !this.embedServerReady && !this.embedServer.unavailable && warmElapsed < WARMING_MAX_MS,
+        };
+    }
+    readonly cfg: ResolvedConfig;
+    readonly store: MemoryStore;
+    embed: EmbeddingProvider;
+    private embedCache: EmbedCache | null = null;
+    private embedKeepAlive: EmbedKeepAlive | null = null;
+    private embedServerReady = false;
+    private embedServerWarmSince: number | null = null;
+    private warmSkipLogged = false;
+    private vectorIdentityGeneration = 0;
+    private vectorRebuildPending = false;
+    private lastSearchModeValue: 'vector' | 'lexical' | 'none' = 'none';
+    private queryEmbedChain: Promise<void> = Promise.resolve();
+    private docEmbedInFlight = 0;
+    private readonly docEmbedMax = 2;
+    private readonly docEmbedQueue = new DocEmbedQueue(async (texts, timeoutMs) => {
+        const vectors = await this.withDocEmbedSlot(() => this.embed.embed(texts, undefined, { timeoutMs }));
+        return Array.isArray(vectors) ? vectors : null;
+    }, { batchSize: 8, maxBatch: 32, delayMs: 10, timeoutMs: 20_000 });
+    private docEmbedWaiters: Array<() => void> = [];
+    private async withDocEmbedSlot<T>(run: () => Promise<T>): Promise<T> {
+        while (this.docEmbedInFlight >= this.docEmbedMax) {
+            await new Promise<void>((resolve) => this.docEmbedWaiters.push(resolve));
+        }
+        this.docEmbedInFlight += 1;
+        try {
+            return await run();
+        }
+        finally {
+            this.docEmbedInFlight -= 1;
+            this.docEmbedWaiters.shift()?.();
+        }
+    }
+    private annIndexes = new Map<string, {
+        index: AnnIndex;
+        size: number;
+        ids: Set<string>;
+        persistedAt: number;
+    }>();
+    private annBuilding = new Set<string>();
+    private fusionStats: Record<FusionChannel, ChannelStats> = emptyStats();
+    private dualProcessObservations: DualProcessObservation[] = [];
+    private dualProcessStatsLoaded = false;
+    private dualProcessTrace = new Map<string, {
+        path: DualRetrievalPath;
+        at: number;
+    }>();
+    private eventGraphCache = new Map<string, {
+        signature: string;
+        persistedSignature?: string;
+        graph: EventGraph;
+    }>();
+    private lastSearchRanks = new Map<string, Partial<Record<FusionChannel, number>>>();
+    private readonly associations: AssociationStore;
+    private structuredGraphSeen = false;
+    private structuredGraphChecked = false;
+    private fusionStatsLoaded = false;
+    private rerankBudget: DailyBudget;
+    private rewriteBudget: DailyBudget;
+    private rerankCache = new RerankCache();
+    private rerankCooldownUntil = 0;
+    private llmInvoke: LlmInvoke | null = null;
+    private llmModelLabel: () => string = () => 'current';
+    private readonly llmCircuit = new LlmCircuitBreaker();
+    private llmCapabilityProvider: (() => CapabilityLlmInput) | null = null;
+    private capabilityListeners = new Set<(snapshot: CapabilitySnapshot) => void>();
+    private capabilityRevision = 0;
+    private capabilityCause: string | undefined;
+    private capabilityChangeQueue: ChangeCoalescer | null = null;
+    private shuttingDown = false;
+    private capabilityProbeTimer: ReturnType<typeof setInterval> | null = null;
+    private capabilityProbeInFlight = false;
+    private lastCapabilityProbeAt = 0;
+    private rerankFetch: typeof fetch | undefined;
+    private defaultWriteScope: 'session' | 'project' | 'global' = 'session';
+    private projectScope: MemoryScope | undefined;
+    private discoveredAt = 0;
+    private scopesReconciled = false;
+    private names: ScopeNames;
+    private readonly meta: ScopeMetaStore;
+    private inject: InjectSettings;
+    private instanceLockAcquired = false;
+    private externalHealth = { at: 0, reachable: false, key: '' };
+    private readonly entityIndexCache = new Map<string, { version: number; index: EntityIndex; dirty: boolean }>();
+    private readonly supersededCache = new Map<string, { version: number; ids: Set<string> }>();
+    private readonly entityCache = new Map<string, {
+        stamp: string;
+        entities: Entity[];
+    }>();
+    private readonly visibility: SessionVisibilityStore;
+    private readonly bindings: WorkspaceBindingsStore;
+    private readonly grants: SessionGrantsStore;
+    private readonly blocks: MemoryBlocksStore;
+    private readonly links: MemoryLinksStore;
+    private readonly auditLog: PanelAuditLog;
+    private readonly workingSets: WorkingSetStore;
+    private readonly core: CoreMemoryStore;
+    private readonly archive: ScopeArchiveStore;
+    private readonly approvalAudit: ApprovalAuditStore;
+    private readonly hooks: HookStore;
+    private hookCfg: HookSettings;
+    private readonly visibilityNotices = new Map<string, {
+        config: SessionVisibilityConfig | null;
+        at: number;
+    }>();
+    private readonly permissionNotices = new Map<string, {
+        at: number;
+        changes: PermissionNoticeChange[];
+    }>();
+    private readonly pendingApprovals = new Map<string, PendingVisibilityApproval>();
+    private approvalSeq = 0;
+    private sessionLookup: ((id: string) => unknown) | undefined;
+    private archivedLookup: (() => readonly string[] | undefined) | undefined;
+    private events: MemoryEventBus = new MemoryEventBus();
+    private workspaceExists: ((scope: string) => boolean | undefined) | undefined;
+    private archiveReconciledAt = 0;
+    private injectAuditSink: {
+        list?(sessionId?: string): unknown;
+        query?(query?: unknown): unknown;
+        stats?(): unknown;
+        clear?(scope: {
+            sessionId?: string;
+            before?: number;
+        }): unknown;
+        dispose?(): void;
+    } | null = null;
+    private readonly ledger: MemoryLedger;
+    private injectStamp = '';
+    private injectBase: InjectSettings;
+    private hookBaseCfg: HookSettings;
+    private metacognitionSamples: MetacognitionSample[] = [];
+    private metacognitionLoaded = false;
+    private calibrationCache: CalibrationReport | null = null;
+    private runtimeStateCache: Record<string, unknown> | null = null;
+    constructor(config: MemoryLocalConfig = {}) {
+        this.cfg = resolveConfig(config);
+        this.loadCoreTuningOverrides();
+        this.capabilityChangeQueue = new ChangeCoalescer((reasons) => {
+            this.refreshCapabilities(reasons.join(','));
+            void this.probeCapabilities().catch(() => { });
+        }, 25);
+        this.associations = new AssociationStore(join(this.cfg.storeDir, 'associations.json'));
+        const override = readProviderOverride(this.cfg.storeDir);
+        if (override !== null && !this.cfg.vector.providerExplicit)
+            this.cfg.vector.provider = override;
+        this.inject = this.loadInjectSettings((config as {
+            inject?: unknown;
+        }).inject, (config as {
+            hooks?: unknown;
+        }).hooks);
+        this.injectStamp = this.settingsStampNow();
+        this.names = new ScopeNames(join(this.cfg.storeDir, 'scopes.json'));
+        this.meta = new ScopeMetaStore({ root: this.cfg.storeDir });
+        this.visibility = new SessionVisibilityStore({ root: this.cfg.storeDir });
+        this.bindings = new WorkspaceBindingsStore({ root: this.cfg.storeDir });
+        this.grants = new SessionGrantsStore({ root: this.cfg.storeDir });
+        this.blocks = new MemoryBlocksStore({ root: this.cfg.storeDir });
+        this.links = new MemoryLinksStore(this.cfg.storeDir);
+        this.auditLog = new PanelAuditLog(this.cfg.storeDir);
+        this.workingSets = new WorkingSetStore(this.cfg.storeDir);
+        this.core = new CoreMemoryStore(this.cfg.storeDir);
+        this.archive = new ScopeArchiveStore({ root: this.cfg.storeDir });
+        this.approvalAudit = new ApprovalAuditStore({ root: this.cfg.storeDir });
+        this.hooks = new HookStore({
+            root: this.cfg.storeDir,
+            onWarn: (m) => console.warn(`[dsh-memory-local] ${m}`),
+        });
+        this.rerankBudget = new DailyBudget(this.cfg.llm.dailyBudgetTokens);
+        this.rewriteBudget = this.rerankBudget;
+        this.queryTimeoutMs = this.cfg.vector.timeoutMs;
+        const encryptKey = this.cfg.security.encryptSecrets ? loadOrCreateKey(this.cfg.storeDir, this.cfg.security.keyFile) : undefined;
+        this.store = new MemoryStore(this.cfg.storeDir, {
+            onWarn: (m) => console.warn(`[dsh-memory-local] ${m}`),
+            onFlush: () => { this.markCapabilityChange('store:flush'); },
+            ...(encryptKey !== undefined ? { encryptKey } : {}),
+            encryptTags: this.cfg.security.encryptTags,
+            encryptAll: this.cfg.security.encryptAll,
+            vectorCompression: this.cfg.vector.compression,
+        });
+        this.ledger = new MemoryLedger(this.cfg.storeDir);
+        const lock = acquireInstanceLock(this.cfg.storeDir);
+        this.instanceLockAcquired = lock.acquired;
+        if (!lock.acquired) {
+            console.warn(`[recallnest] 另一个实例正在使用数据目录 ${this.cfg.storeDir}`
+                + `（pid=${lock.holder?.pid ?? '?'}，host=${lock.holder?.host ?? '?'}）；共用目录可能互相覆盖，建议只保留一个实例。`);
+        }
+        this.store.setVecIdentity(this.cfg.vector.model, this.cfg.vector.dims, this.cfg.vector.pooling);
+        const eager: MemoryScope[] = [];
+        if (this.cfg.projectEnabled)
+            eager.push(this.defaultProjectScope);
+        if (this.cfg.globalEnabled)
+            eager.push('global');
+        for (const scope of eager)
+            this.store.peek(scope);
+        this.embed = this.createEmbed();
+        this.embedCache = this.createEmbedCache();
+        this.startMaintenance();
+        this.startEmbedServer();
+        this.bootstrapVectorBackend();
+    }
+    get settingsPath(): string {
+        return join(this.cfg.storeDir, 'settings.json');
+    }
+    private readSettingsText(): string {
+        return readFileSync(this.settingsPath, 'utf8').replace(/^\uFEFF/, '');
+    }
+    coreBlocks(): Readonly<Record<CoreSlot, CoreSlotState | undefined>> {
+        return this.core.blocks();
+    }
+    coreGet(slot: CoreSlot): CoreSlotState | undefined {
+        return this.core.get(slot);
+    }
+    coreHistory(slot: CoreSlot, limit?: number): ReadonlyArray<CoreSlotState> {
+        return this.core.history(slot, limit);
+    }
+    coreSet(input: {
+        readonly slot: CoreSlot;
+        readonly content: string;
+        readonly expectedVersion?: number;
+        readonly agent?: unknown;
+    }): CoreSlotState {
+        if (!isCoreSlot(input.slot))
+            throw new Error(`未知核心块槽位：${String(input.slot)}`);
+        const content = sanitizeCoreContent(input.content);
+        validateCoreContent(input.slot, content);
+        const writer: CoreWriter = input.agent === undefined ? 'user' : 'agent';
+        const state = this.core.set(input.slot, content, writer, input.expectedVersion);
+        try {
+            this.ledger.append('save', `core:${input.slot}`, 'global');
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        this.markCapabilityChange('core:set');
+        return state;
+    }
+    coreClear(slot: CoreSlot, agent?: unknown): CoreSlotState {
+        return this.coreSet({ slot, content: '', ...(agent !== undefined ? { agent } : {}) });
+    }
+    private settingsStampNow(): string {
+        try {
+            const stat = statSync(this.settingsPath);
+            return `${stat.mtimeMs}:${stat.size}`;
+        }
+        catch {
+            return '';
+        }
+    }
+    private maybeReloadInjectSettings(): void {
+        const stamp = this.settingsStampNow();
+        if (stamp === '' || stamp === this.injectStamp)
+            return;
+        this.injectStamp = stamp;
+        try {
+            const parsed = JSON.parse(this.readSettingsText()) as unknown;
+            const digest = (parsed as {
+                digest?: Record<string, unknown>;
+            } | null)?.digest;
+            const oldDigestDefault = digest !== undefined && digest !== null
+                && typeof digest === 'object' && digest.hintBudget === undefined
+                && Number(digest.tokenBudget) === 400;
+            const merged = mergeInjectSettings(this.injectBase, parsed);
+            if (oldDigestDefault)
+                merged.digest.tokenBudget = this.injectBase.digest.tokenBudget;
+            this.inject = merged;
+            const hooks = (parsed !== null && typeof parsed === 'object' ? parsed as {
+                hooks?: unknown;
+            } : {}).hooks;
+            this.hookCfg = resolveHookSettings({ ...this.hookBaseCfg, ...(typeof hooks === 'object' && hooks !== null ? hooks : {}) });
+            this.markCapabilityChange('settings:external');
+        }
+        catch (error) {
+            console.warn(`[dsh-memory-local] 忽略损坏的注入设置 ${this.settingsPath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    injectSettings(): InjectSettings {
+        this.maybeReloadInjectSettings();
+        return normalizeInjectSettings(this.inject, this.inject);
+    }
+    hookSettings(): HookSettings {
+        this.maybeReloadInjectSettings();
+        return { ...this.hookCfg };
+    }
+    updateHookSettings(patch: unknown): HookSettings {
+        this.hookCfg = resolveHookSettings({ ...this.hookCfg, ...(typeof patch === 'object' && patch !== null ? patch : {}) });
+        try {
+            mkdirSync(this.cfg.storeDir, { recursive: true });
+            const current = existsSync(this.settingsPath)
+                ? JSON.parse(this.readSettingsText()) as Record<string, unknown>
+                : {};
+            current.hooks = this.hookCfg;
+            writeFileSync(this.settingsPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+        }
+        catch (error) {
+            console.warn(`[dsh-memory-local] 无法写入钩子设置 ${this.settingsPath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        this.markCapabilityChange('settings:hooks');
+        return this.hookSettings();
+    }
+    listHooks(): HookRecord[] {
+        return this.hooks.list();
+    }
+    getHook(id: string): HookRecord | undefined {
+        return this.hooks.get(id);
+    }
+    saveHook(input: HookSaveInput): HookRecord {
+        return this.hooks.save(input, this.hookSettings());
+    }
+    deleteHook(id: string): boolean {
+        return this.hooks.delete(id);
+    }
+    approveHook(id: string): boolean {
+        const hook = this.hooks.get(id);
+        if (hook === undefined)
+            return false;
+        return this.hooks.approve(id, hashHookCode(hook.code));
+    }
+    revokeHookApproval(id: string): boolean {
+        return this.hooks.revoke(id);
+    }
+    hookPendingApproval(id: string): boolean {
+        const hook = this.hooks.get(id);
+        return hook === undefined ? false : hookNeedsApproval(hook, this.hookSettings());
+    }
+    async requestHookApproval(agent: unknown, id: string, options: {
+        description?: string;
+        signal?: AbortSignal;
+    } = {}): Promise<'approved' | 'rejected' | 'timeout' | 'unavailable' | 'not-needed'> {
+        const hook = this.hooks.get(id);
+        if (hook === undefined)
+            return 'unavailable';
+        const settings = this.hookSettings();
+        if (!hookNeedsApproval(hook, settings))
+            return 'not-needed';
+        if (!settings.requireApproval) {
+            this.hooks.approve(id, hashHookCode(hook.code));
+            return 'approved';
+        }
+        if (this.rawSessionIdOf(agent) === undefined)
+            return 'unavailable';
+        const preview = hook.code.length > 3000 ? `${hook.code.slice(0, 3000)}…` : hook.code;
+        const answer = await this.requestOutOfScope(agent, {
+            tool: 'memory_hooks',
+            action: 'write',
+            query: hook.name,
+            mode: 'hook',
+            ...(options.description !== undefined ? { description: options.description } : {}),
+            items: [{
+                    id: hook.id,
+                    scope: hook.scopes.length > 0 ? hook.scopes.join(',') : '*',
+                    kind: 'code',
+                    content: `${hook.phase}｜${hook.name}\n${preview}`,
+                    tags: ['hook', hook.phase],
+                    importance: 1,
+                    updatedAt: Date.now(),
+                    reason: 'hook',
+                } as VisibilityApprovalItem],
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        });
+        if (answer.outcome === 'allowed-once') {
+            this.hooks.approve(id, hashHookCode(hook.code));
+            return 'approved';
+        }
+        return answer.outcome === 'timeout' ? 'timeout' : answer.outcome === 'unavailable' ? 'unavailable' : 'rejected';
+    }
+    runHooks(phase: HookPhase, input: Parameters<typeof runHooks>[2], options: {
+        only?: ReadonlySet<string>;
+    } = {}): HookOutcome[] {
+        return runHooks(this.hooks, phase, input, this.hookSettings(), options);
+    }
+    runHookTrial(id: string, input: Parameters<typeof runHooks>[2]): HookOutcome[] {
+        const hook = this.hooks.get(id);
+        if (hook === undefined)
+            return [];
+        const unapproved = this.hookPendingApproval(id);
+        const started = Date.now();
+        const result = runHookCode(hook.code, hook.phase, input, this.hookSettings());
+        const crashed = result.error !== undefined;
+        return [{
+                hook: {
+                    id: hook.id,
+                    name: hook.name,
+                    phase: hook.phase,
+                    ...(hook.ruleId !== undefined ? { ruleId: hook.ruleId } : {}),
+                },
+                ok: crashed ? true : result.ok,
+                durationMs: Date.now() - started,
+                ...(result.message !== undefined ? { message: result.message } : {}),
+                ...(result.content !== undefined ? { content: result.content } : {}),
+                ...(result.drop === true ? { drop: true } : {}),
+                ...(crashed ? { error: result.error } : {}),
+                ...(result.logs.length > 0 ? { logs: result.logs.slice(0, 20) } : {}),
+                ...(result.raw !== undefined ? { raw: result.raw } : {}),
+                ...(unapproved ? { unapproved: true, message: `${result.message ?? ''}${result.message ? '；' : ''}注意：这是未批准脚本的试跑结果（vm 不是安全边界）。` } : {}),
+            }];
+    }
+    parseForInject(records: readonly MemoryRecord[], sessionId?: string): {
+        records: MemoryRecord[];
+        changed: Array<{
+            id: string;
+            hook: string;
+            option: 'rewritten' | 'dropped';
+        }>;
+        warnings: string[];
+    } {
+        const settings = this.hookSettings();
+        if (!settings.enabled || records.length === 0)
+            return { records: [...records], changed: [], warnings: [] };
+        const injectCfg = this.injectSettings();
+        const settingsView = {
+            digestChars: 160,
+            impressionChars: injectCfg.impression.chars,
+            recallChars: 300,
+        };
+        const out: MemoryRecord[] = [];
+        const changed: Array<{
+            id: string;
+            hook: string;
+            option: 'rewritten' | 'dropped';
+        }> = [];
+        const warnings: string[] = [];
+        for (const record of records) {
+            let current = record;
+            let dropped = false;
+            for (const hook of this.hooks.forRun('before-inject', { scope: record.scope, kind: record.kind }, settings)) {
+                const outcomes = this.runHooks('before-inject', {
+                    memory: {
+                        id: current.id,
+                        scope: current.scope,
+                        kind: current.kind,
+                        content: current.content,
+                        tags: Array.isArray(current.tags) ? current.tags.map(String) : [],
+                        importance: current.importance,
+                        ...(current.triggers !== undefined ? { triggers: current.triggers } : {}),
+                        createdAt: current.createdAt,
+                        updatedAt: current.updatedAt,
+                    },
+                    tool: 'inject',
+                    ...(sessionId !== undefined ? { sessionId } : {}),
+                    settings: settingsView,
+                }, { only: new Set([hook.id]) });
+                const outcome = outcomes.find((item) => item.hook.id === hook.id);
+                if (outcome === undefined)
+                    continue;
+                if (outcome.error !== undefined) {
+                    warnings.push(`钩子「${hook.name}」在注入前解析时失败（已忽略）：${outcome.error}`);
+                    continue;
+                }
+                if (outcome.drop === true) {
+                    dropped = true;
+                    changed.push({ id: record.id, hook: hook.name, option: 'dropped' });
+                    break;
+                }
+                if (typeof outcome.content === 'string' && outcome.content.trim() !== '' && outcome.content !== current.content) {
+                    current = { ...current, content: outcome.content };
+                    changed.push({ id: record.id, hook: hook.name, option: 'rewritten' });
+                }
+            }
+            if (!dropped)
+                out.push(current);
+        }
+        return { records: out, changed, warnings };
+    }
+    attachInjectAudit(sink: {
+        list?(sessionId?: string): unknown;
+        query?(query?: unknown): unknown;
+        stats?(): unknown;
+        clear?(scope: {
+            sessionId?: string;
+            before?: number;
+        }): unknown;
+        dispose?(): void;
+    } | null): void {
+        if (sink === null) {
+            try {
+                this.injectAuditSink?.dispose?.();
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        }
+        else if (this.injectAuditSink !== null && this.injectAuditSink !== sink) {
+            console.warn('[dsh-memory-local] audit sink replaced by another activation');
+        }
+        this.injectAuditSink = sink;
+    }
+    detachInjectAudit(sink?: unknown): void {
+        if (sink !== undefined && this.injectAuditSink !== null && sink !== this.injectAuditSink)
+            return;
+        try {
+            this.injectAuditSink?.dispose?.();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        this.injectAuditSink = null;
+    }
+    injectAudit(sessionId?: string): unknown {
+        try {
+            return this.injectAuditSink?.list?.(sessionId) ?? [];
+        }
+        catch {
+            return [];
+        }
+    }
+    injectAuditPage(query?: unknown): unknown {
+        try {
+            const sink = this.injectAuditSink;
+            if (sink?.query !== undefined)
+                return sink.query(query);
+            const q = (query && typeof query === 'object' ? query : {}) as {
+                sessionId?: string;
+            };
+            const entries = sink?.list?.(q.sessionId) ?? [];
+            return {
+                entries,
+                total: Array.isArray(entries) ? entries.length : 0,
+                stats: this.injectAuditStats(),
+            };
+        }
+        catch {
+            return { entries: [], total: 0, stats: this.injectAuditStats() };
+        }
+    }
+    injectAuditStats(): unknown {
+        try {
+            return this.injectAuditSink?.stats?.() ?? {
+                entries: 0, capacity: 0, perSessionCapacity: 0, dropped: 0,
+                writeErrors: 0, persistence: 'memory',
+            };
+        }
+        catch {
+            return {
+                entries: 0, capacity: 0, perSessionCapacity: 0, dropped: 0,
+                writeErrors: 0, persistence: 'degraded',
+            };
+        }
+    }
+    private loadCoreTuningOverrides(): void {
+        const file = join(this.cfg.storeDir, CORE_TUNING_FILE);
+        if (!existsSync(file))
+            return;
+        try {
+            const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
+                values?: Record<string, unknown>;
+            };
+            if (parsed === null || typeof parsed !== 'object' || parsed.values === null || typeof parsed.values !== 'object')
+                return;
+            for (const spec of CORE_TUNABLE_SPECS) {
+                const value = validateTunableValue(spec, parsed.values[spec.path]);
+                if (value !== undefined)
+                    setAtPath(this.cfg as unknown as Record<string, unknown>, spec.path.slice(5), value);
+            }
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts:core-tuning", error); }
+    }
+    private persistCoreTuningOverrides(): void {
+        try {
+            const values: Record<string, TunableValue> = {};
+            for (const spec of CORE_TUNABLE_SPECS) {
+                const value = validateTunableValue(spec, getAtPath(this.cfg, spec.path.slice(5)));
+                if (value !== undefined)
+                    values[spec.path] = value;
+            }
+            mkdirSync(this.cfg.storeDir, { recursive: true });
+            writeFileSync(join(this.cfg.storeDir, CORE_TUNING_FILE), `${JSON.stringify({
+                version: 1,
+                updatedAt: Date.now(),
+                values,
+            }, null, 2)}\n`, 'utf8');
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts:core-tuning", error); }
+    }
+    private getTunableValue(path: string): TunableValue | undefined {
+        const spec = getTunableSpec(path);
+        if (spec === undefined)
+            return undefined;
+        const raw = spec.scope === 'inject'
+            ? getAtPath(this.injectSettings(), path)
+            : getAtPath(this.cfg, path.slice(5));
+        return validateTunableValue(spec, raw);
+    }
+    tunableValues(): Record<string, TunableValue> {
+        const out: Record<string, TunableValue> = {};
+        const inject = this.injectSettings();
+        for (const spec of TUNE_REGISTRY) {
+            const raw = spec.scope === 'inject'
+                ? getAtPath(inject, spec.path)
+                : getAtPath(this.cfg, spec.path.slice(5));
+            const value = validateTunableValue(spec, raw);
+            if (value !== undefined)
+                out[spec.path] = value;
+        }
+        return out;
+    }
+    setTunableValue(path: string, value: unknown): TunableSetResult {
+        const spec = getTunableSpec(path);
+        if (spec === undefined)
+            return { ok: false, path, reason: 'unknown_path' };
+        const next = validateTunableValue(spec, value);
+        if (next === undefined)
+            return { ok: false, path, reason: 'invalid_value' };
+        const before = this.getTunableValue(path);
+        if (spec.scope === 'inject') {
+            const [section, key] = path.split('.');
+            if (section === undefined || key === undefined)
+                return { ok: false, path, reason: 'unknown_path' };
+            this.updateInjectSettings({ [section]: { [key]: next } });
+        }
+        else {
+            if (!setAtPath(this.cfg as unknown as Record<string, unknown>, path.slice(5), next))
+                return { ok: false, path, reason: 'unknown_path' };
+            this.persistCoreTuningOverrides();
+            this.refreshCapabilities('tune:core');
+        }
+        const after = this.getTunableValue(path) ?? next;
+        return { ok: true, path, value: after, changed: after !== before, scope: spec.scope };
+    }
+    updateInjectSettings(patch: unknown): InjectSettings {
+            this.inject = mergeInjectSettings(this.inject, patch);
+            try {
+                mkdirSync(this.cfg.storeDir, { recursive: true });
+                let current: Record<string, unknown> = {};
+                if (existsSync(this.settingsPath)) {
+                    try {
+                        const parsed = JSON.parse(this.readSettingsText()) as unknown;
+                        if (parsed !== null && typeof parsed === 'object')
+                            current = parsed as Record<string, unknown>;
+                    }
+                    catch (error) { noteError("source/memory-local/src/index.ts", error); }
+                }
+                writeFileSync(this.settingsPath, `${JSON.stringify({ ...current, ...this.inject }, null, 2)}\n`, 'utf8');
+                this.injectStamp = this.settingsStampNow();
+            }
+        catch (error) {
+            console.warn(`[dsh-memory-local] 无法写入注入设置 ${this.settingsPath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        this.refreshCapabilities('settings:inject');
+        return this.injectSettings();
+    }
+    private loadInjectSettings(fromConfig: unknown, hooksFromConfig?: unknown): InjectSettings {
+        const base = normalizeInjectSettings(fromConfig);
+        const rawGraph = (fromConfig as {
+            graph?: unknown;
+        } | undefined)?.graph;
+        if (rawGraph === undefined || rawGraph === null) {
+            base.graph = { enabled: this.cfg.graphExpansion.enabled, weight: this.cfg.graphExpansion.weight };
+        }
+        this.injectBase = base;
+        this.hookBaseCfg = resolveHookSettings(hooksFromConfig);
+        this.hookCfg = this.hookBaseCfg;
+        try {
+            if (existsSync(this.settingsPath)) {
+                const parsed = JSON.parse(this.readSettingsText()) as unknown;
+                const digest = (parsed as {
+                    digest?: Record<string, unknown>;
+                } | null)?.digest;
+                const oldDigestDefault = digest !== undefined && digest !== null
+                    && typeof digest === 'object' && digest.hintBudget === undefined
+                    && Number(digest.tokenBudget) === 400;
+                const hookOverride = (parsed as {
+                    hooks?: unknown;
+                } | null)?.hooks;
+                if (hookOverride !== undefined)
+                    this.hookCfg = resolveHookSettings({ ...this.hookCfg, ...(typeof hookOverride === 'object' && hookOverride !== null ? hookOverride : {}) });
+                const merged = mergeInjectSettings(base, parsed);
+                if (oldDigestDefault)
+                    merged.digest.tokenBudget = base.digest.tokenBudget;
+                return merged;
+            }
+        }
+        catch (error) {
+            console.warn(`[dsh-memory-local] 忽略损坏的注入设置 ${this.settingsPath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        return base;
+    }
+    supersededIds(scopes?: MemoryScope[]): string[] {
+        const ids = new Set<string>();
+        const stores = scopes === undefined
+            ? this.store.allScopes()
+            : scopes.map((scope) => this.store.peek(scope)).filter((s): s is NonNullable<typeof s> => s !== undefined);
+        for (const store of stores) {
+            const cached = this.supersededCache.get(store.scope);
+            if (cached !== undefined && cached.version === store.linkVersion) {
+                for (const id of cached.ids)
+                    ids.add(id);
+                continue;
+            }
+            const current = new Set<string>();
+            for (const record of store.records.values()) {
+                if (typeof record.supersedes === 'string' && record.supersedes.length > 0) {
+                    current.add(record.supersedes);
+                    ids.add(record.supersedes);
+                }
+            }
+            this.supersededCache.set(store.scope, { version: store.linkVersion, ids: current });
+        }
+        return [...ids];
+    }
+    supersededIdsAt(at: number): string[] {
+        const ids = new Set<string>();
+        for (const store of this.store.allScopes()) {
+            for (const record of store.records.values()) {
+                if (typeof record.supersedes === 'string' && record.supersedes.length > 0 && record.createdAt <= at) {
+                    ids.add(record.supersedes);
+                }
+            }
+        }
+        return [...ids];
+    }
+    private recordValidAtImpl(record: MemoryRecord, at: number): boolean {
+        if (record.createdAt > at)
+            return false;
+        if (record.expiredAt !== undefined && record.expiredAt <= at)
+            return false;
+        const extra = record as MemoryRecord & {
+            validFrom?: number;
+            validUntil?: number;
+            tombstonedAt?: number;
+            deletedAt?: number;
+        };
+        if (extra.validFrom !== undefined && extra.validFrom > at)
+            return false;
+        if (extra.validUntil !== undefined && extra.validUntil <= at)
+            return false;
+        const tombstonedAt = extra.tombstonedAt ?? extra.deletedAt;
+        if (tombstonedAt !== undefined && tombstonedAt <= at)
+            return false;
+        const dormantAt = (record as MemoryRecord & {
+            dormantAt?: number;
+        }).dormantAt;
+        if (dormantAt !== undefined && dormantAt <= at)
+            return false;
+        return true;
+    }
+    listSync(input: {
+        scopes?: MemoryScope[];
+        kind?: string;
+        limit?: number;
+        includeSuperseded?: boolean;
+        includeExpired?: boolean;
+        includeCandidates?: boolean;
+        agent?: unknown;
+        sessionId?: string;
+    } = {}): MemoryRecord[] {
+        const wanted = (input.scopes ?? []).map((scope) => this.canonicalScope(scope));
+        const visibleFilter = input.agent !== undefined ? this.visibilityFilterFor(input.agent) : undefined;
+        const blockedFilter = this.blockFilter({
+            ...(input.agent !== undefined ? { agent: input.agent } : {}),
+            ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+            scopes: wanted,
+        });
+        const seen = new Set<MemoryScope>();
+        const stores: ScopeStore[] = [];
+        const archivedScopes = this.archivedScopeKeys();
+        for (const scope of wanted) {
+            if (seen.has(scope))
+                continue;
+            seen.add(scope);
+            if (archivedScopes.has(scope))
+                continue;
+            const s = this.store.peek(scope);
+            if (s)
+                stores.push(s);
+        }
+        const retired = input.includeSuperseded ? new Set<string>() : new Set(this.supersededIds());
+        const now = Date.now();
+        const out: MemoryRecord[] = [];
+        for (const s of stores) {
+            for (const rec of s.records.values()) {
+                if (retired.has(rec.id))
+                    continue;
+                if (!input.includeExpired && rec.expiredAt !== undefined && rec.expiredAt < now)
+                    continue;
+                if (!isRecordVisible(rec, { includeExpired: input.includeExpired === true, includeCandidates: input.includeCandidates === true, now }))
+                    continue;
+                if (input.kind !== undefined && rec.kind !== input.kind)
+                    continue;
+                if (visibleFilter !== undefined && !visibleFilter(rec.scope, rec.kind))
+                    continue;
+                if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                    continue;
+                out.push(rec);
+            }
+        }
+        out.sort((a, b) => b.updatedAt - a.updatedAt);
+        return out.slice(0, input.limit ?? 100);
+    }
+    private createEmbed(): EmbeddingProvider {
+        return createEmbeddingProvider({
+            kind: this.cfg.vector.provider,
+            endpoint: this.cfg.vector.endpoint,
+            model: this.cfg.vector.model,
+            dims: this.cfg.vector.dims,
+            pooling: this.cfg.vector.pooling,
+            apiKey: this.cfg.vector.apiKey,
+            timeoutMs: this.cfg.vector.timeoutMs,
+            writeTimeoutMs: this.cfg.vector.writeTimeoutMs,
+            log: (message) => console.warn(`[dsh-memory-local] ${message}`),
+        });
+    }
+    private syncAnnIndex(scope: string, id: string, vector: Float32Array): void {
+        const entry = this.annIndexes.get(scope);
+        if (entry === undefined)
+            return;
+        const scopeStore = this.store.peek(scope);
+        if (scopeStore === undefined)
+            return;
+        try {
+            if (entry.index.has(id))
+                entry.index.update(id, vector);
+            else
+                entry.index.insert(id, vector);
+            entry.size = scopeStore.vectors.size;
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+    }
+    private createEmbedCache(): EmbedCache {
+        return new EmbedCache({
+            dir: this.cfg.vector.cache ? this.cfg.vector.cacheDir : undefined,
+            identity: {
+                model: this.cfg.vector.model,
+                dims: this.cfg.vector.dims,
+                ...(this.cfg.vector.pooling !== undefined && this.cfg.vector.pooling !== 'auto' ? { pooling: this.cfg.vector.pooling } : {}),
+            },
+        });
+    }
+    private persistProviderOverride(kind: EmbeddingProviderKind): void {
+        try {
+            writeFileSync(join(this.cfg.storeDir, 'vector.json'), `${JSON.stringify({ provider: kind, updatedAt: Date.now() }, null, 2)}\n`, 'utf8');
+        }
+        catch (error) {
+            console.warn(`[dsh-memory-local] 保存 provider 选择失败：${(error as Error)?.message ?? String(error)}`);
+        }
+    }
+    async setEmbeddingProvider(kind: EmbeddingProviderKind): Promise<{
+        ok: boolean;
+        provider: EmbeddingProviderKind;
+        message?: string;
+    }> {
+        const allowed: EmbeddingProviderKind[] = ['local', 'openai', 'ollama', 'off'];
+        if (!allowed.includes(kind)) {
+            return { ok: false, provider: this.cfg.vector.provider, message: `未知 provider：${String(kind)}` };
+        }
+        if (kind === this.cfg.vector.provider) {
+            return { ok: true, provider: kind, message: '未变化' };
+        }
+        try {
+            this.embedServer?.stop();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        this.embedServer = null;
+        this.cfg.vector.provider = kind;
+        this.embedKeepAlive?.stop();
+        this.embedKeepAlive = null;
+        this.docEmbedQueue.clear();
+        this.embedServerReady = false;
+        this.embedServerWarmSince = null;
+        this.warmSkipLogged = false;
+        this.embed = this.createEmbed();
+        this.embedCache?.setIdentity({
+            model: this.cfg.vector.model,
+            dims: this.cfg.vector.dims,
+            ...(this.cfg.vector.pooling !== undefined && this.cfg.vector.pooling !== 'auto' ? { pooling: this.cfg.vector.pooling } : {}),
+        });
+        this.persistProviderOverride(kind);
+        if (kind === 'local' && this.cfg.vector.enabled && this.cfg.vector.configured)
+            this.startEmbedServer();
+        this.refreshCapabilities('vector:provider');
+        void this.probeCapabilities(true).catch(() => { });
+        return {
+            ok: true,
+            provider: kind,
+            message: kind === 'off'
+                ? '已切换到 off：纯词法检索，不联网'
+                : `已切换到 ${kind}；endpoint 需要指向对应服务`,
+        };
+    }
+    private startEmbedServer(): void {
+        this.embedServerReady = false;
+        this.embedServerWarmSince = Date.now();
+        if (!this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return;
+        if (!this.embed.isLocalServer)
+            return;
+        if (!this.cfg.vector.spawn.enabled)
+            return;
+        void (async () => {
+            try {
+                await this.applyPortFallback();
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            this.embedServer = new EmbedServerManager(this.cfg.vector.spawn);
+            await this.ensureEmbedServer(60000);
+        })().catch(() => { }).finally(() => {
+            this.refreshCapabilities('vector:service');
+            void this.probeCapabilities(true).catch(() => { });
+            if (this.vectorRebuildPending) {
+                this.vectorRebuildPending = false;
+                void this.retryPendingEmbeds().catch(() => { });
+            }
+        });
+    }
+    private async applyPortFallback(): Promise<void> {
+        const cfg = this.cfg.vector;
+        if (cfg.spawn.enabled !== true)
+            return;
+        if (cfg.spawnExplicit || cfg.spawn.port === undefined)
+            return;
+        const host = cfg.spawn.host ?? '127.0.0.1';
+        const current = cfg.spawn.port;
+        if (!(await probePortBusy(host, current)))
+            return;
+        const free = await pickFreePort(host, current + 1, 20);
+        if (free === null) {
+            console.warn(`[dsh-memory-local] 端口 ${current} 被占用且后续 20 个端口都不可用，向量服务可能启动失败`);
+            return;
+        }
+        cfg.spawn.port = free;
+        try {
+            const url = new URL(cfg.endpoint);
+            url.port = String(free);
+            cfg.endpoint = url.toString();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        console.warn(`[dsh-memory-local] 端口 ${current} 被占用，向量服务自动改用 ${free}`);
+    }
+    private startEmbedKeepAlive(): void {
+        if (!this.cfg.vector.keepAlive || this.embedKeepAlive !== null)
+            return;
+        this.embedKeepAlive = new EmbedKeepAlive({
+            target: this.embed,
+            log: (message: string) => console.warn(`[dsh-memory-local] ${message}`),
+        });
+        this.embedKeepAlive.start();
+    }
+    private async ensureEmbedServer(waitMs?: number): Promise<EmbedServerState> {
+        const mgr = this.embedServer;
+        if (!mgr)
+            return 'disabled';
+        const state = await mgr.ensureRunning();
+        if (state !== 'spawned' && state !== 'adopted-managed')
+            return state;
+        if (!this.exitHook) {
+            this.exitHook = () => { this.embedServer?.stop(); };
+            process.once('exit', this.exitHook);
+        }
+        const ready = await mgr.waitUntilReady(waitMs);
+        this.embedServerReady = ready;
+        if (ready) {
+            this.embedServerWarmSince = null;
+            this.warmSkipLogged = false;
+        }
+        if (ready)
+            this.startEmbedKeepAlive();
+        if (!ready)
+            console.warn('[dsh-memory-local] embed server: 启动超时,检索继续走词法降级');
+        return state;
+    }
+    async startEmbedServerManually(): Promise<EmbedServerState> {
+        const state = await this.ensureEmbedServer(25000);
+        this.refreshCapabilities('vector:start');
+        void this.probeCapabilities(true).catch(() => { });
+        return state;
+    }
+    stopEmbedServerManually(): {
+        stopped: boolean;
+        reason: 'STOPPED' | 'EXTERNAL_INSTANCE' | 'NOT_RUNNING';
+    } {
+        const mgr = this.embedServer;
+        if (!mgr)
+            return { stopped: false, reason: 'NOT_RUNNING' };
+        if (!mgr.isOwned)
+            return { stopped: false, reason: 'EXTERNAL_INSTANCE' };
+        const result = { stopped: mgr.stop(), reason: mgr.isOwned ? 'NOT_RUNNING' : 'STOPPED' } as const;
+        this.refreshCapabilities('vector:stop');
+        void this.probeCapabilities(true).catch(() => { });
+        return result;
+    }
+    async embedServerStatus(): Promise<{
+        enabled: boolean;
+        configured: boolean;
+        mode: 'off' | 'external' | 'managed';
+        endpoint: string;
+        model: string;
+        modelLabel: string;
+        presetId: string;
+        variantId: string;
+        modelFile: string;
+        dims: number;
+        pooling: PoolingKind;
+        flavor: RuntimeFlavor | 'auto';
+        spawnConfigured: boolean;
+        owned: boolean;
+        pid: number | null;
+        baseUrl: string;
+        reachable: boolean;
+        lastError: string | null;
+        restarts: number;
+        environment?: unknown;
+        unavailable: boolean;
+        wrapped: boolean;
+        provider: EmbeddingProviderKind;
+        platformSummary: string;
+        runtimeSource: 'managed' | 'system' | 'none';
+        systemExe: string | null;
+        pendingEmbeds: number;
+        install: InstallProgress & {
+            installed: boolean;
+            root: string;
+        };
+        maintenance: {
+            usageBytes: number;
+            paths: string[];
+            storeDir: string;
+            records: number;
+        };
+    }> {
+        const mgr = this.embedServer;
+        const cfg = this.cfg.vector;
+        const pendingEmbeds = this.pendingEmbedCount;
+        const mode = !cfg.configured
+            ? 'off'
+            : cfg.provider !== 'local'
+                ? 'external'
+                : cfg.spawnConfigured ? 'managed' : 'external';
+        const usage = this.vectorInstallUsage();
+        const base = {
+            enabled: cfg.enabled,
+            configured: cfg.configured,
+            mode,
+            endpoint: cfg.endpoint,
+            model: cfg.model,
+            // 外部端点没有预设模型，显示实际配置的模型名而不是本地预设标签。
+            modelLabel: cfg.provider === 'local' ? cfg.modelLabel : cfg.model,
+            presetId: cfg.presetId,
+            variantId: cfg.variantId,
+            modelFile: cfg.installModel.file,
+            dims: cfg.dims,
+            pooling: cfg.pooling,
+            flavor: cfg.flavor,
+            spawnConfigured: cfg.spawnConfigured,
+            provider: cfg.provider,
+            platformSummary: describePlatform(detectPlatform(), {
+                runtimeSource: this.cfg.vector.runtimeSource,
+                distro: detectRuntimeEnvironment().distro,
+                packageManager: detectRuntimeEnvironment().packageManager?.kind ?? null,
+            }),
+            runtimeSource: this.cfg.vector.runtimeSource,
+            systemExe: this.cfg.vector.systemExe,
+            environment: this.environmentSnapshot(),
+            pendingEmbeds,
+            install: this.installSnapshot(),
+            maintenance: {
+                usageBytes: usage.bytes,
+                paths: usage.paths,
+                storeDir: this.cfg.storeDir,
+                records: this.store.allScopes().reduce((n, s) => n + s.records.size, 0),
+            },
+        } as const;
+        if (!mgr) {
+            let externalReachable = false;
+            if (mode === 'external' && cfg.enabled && cfg.configured && cfg.provider !== 'off') {
+                const key = `${cfg.provider}|${cfg.endpoint}|${cfg.model}`;
+                if (this.externalHealth.key === key && Date.now() - this.externalHealth.at < 10_000) {
+                    externalReachable = this.externalHealth.reachable;
+                }
+                else {
+                    externalReachable = await this.embed.healthCheck(2000).catch(() => false);
+                    this.externalHealth = { at: Date.now(), reachable: externalReachable, key };
+                }
+            }
+            return {
+                ...base, owned: false, pid: null, baseUrl: '', reachable: externalReachable,
+                lastError: null, restarts: 0, unavailable: false, wrapped: false,
+                provider: cfg.provider,
+                platformSummary: describePlatform(detectPlatform(), {
+                    runtimeSource: cfg.runtimeSource,
+                    distro: detectRuntimeEnvironment().distro,
+                    packageManager: detectRuntimeEnvironment().packageManager?.kind ?? null,
+                }),
+                environment: this.environmentSnapshot(),
+                runtimeSource: cfg.runtimeSource,
+                systemExe: cfg.systemExe,
+            };
+        }
+        const reachable = await mgr.healthCheck();
+        return {
+            ...base,
+            ...mgr.info(),
+            reachable,
+            lastError: mgr.lastError,
+            restarts: mgr.restarts,
+            unavailable: mgr.unavailable,
+            wrapped: mgr.launch?.wrapped ?? false,
+            pendingEmbeds,
+        };
+    }
+    async selfCheck(): Promise<{
+        platform: {
+            platform: string;
+            arch: string;
+            termux: boolean;
+            cpuCount: number;
+            totalMemMb: number;
+            availableMemMb: number | null;
+            glibcLoader: string | null;
+        };
+        summary: string;
+        provider: EmbeddingProviderKind;
+        checks: Array<{
+            id: string;
+            label: string;
+            ok: boolean | null;
+            detail: string;
+        }>;
+    }> {
+        const info = detectPlatform();
+        const env = detectRuntimeEnvironment();
+        const checks: Array<{
+            id: string;
+            label: string;
+            ok: boolean | null;
+            detail: string;
+        }> = [];
+        checks.push({
+            id: 'platform',
+            label: '运行环境',
+            ok: true,
+            detail: describePlatform(info, {
+                runtimeSource: this.cfg.vector.runtimeSource,
+                distro: env.distro,
+                packageManager: env.packageManager?.kind ?? null,
+            }),
+        });
+        checks.push({
+            id: 'system-llama',
+            label: '系统 llama-server',
+            ok: env.systemLlamaServer !== null,
+            detail: env.systemLlamaServer ?? (env.packageManager === null
+                ? '未检测到包管理器；可手动安装 llama.cpp 后重启（或设 autoBootstrap: always 用托管运行时）'
+                : `未安装；可执行 \`${env.packageManager.bin} ${env.packageManager.install.join(' ')}\` 后重启`),
+        });
+        if (this.cfg.vector.provider === 'local' && !this.cfg.vector.configured && this.cfg.vector.autoBootstrap !== 'off') {
+            const found = await discoverLocalEndpoint({
+                expectedDims: this.cfg.vector.dims,
+                modelHint: this.cfg.vector.model,
+                timeoutMs: 400,
+            }).catch(() => null);
+            checks.push({
+                id: 'local-endpoints',
+                label: '本机现成端点',
+                ok: found !== null,
+                detail: found === null
+                    ? '未发现 Ollama(11434)/LM Studio(1234)/llama.cpp(8080) 等本机服务'
+                    : `${found.label} ${found.endpoint}（${found.dims} 维）—— 可直接采用，无需下载`,
+            });
+        }
+        if (info.termux && this.cfg.vector.runtimeSource !== 'system') {
+            checks.push({
+                id: 'glibc',
+                label: 'glibc loader',
+                ok: info.glibcLoader !== null,
+                detail: info.glibcLoader ?? '未找到 $PREFIX/glibc/lib/ld-linux-*.so.1（pkg install glibc）',
+            });
+        }
+        if (this.embedServer) {
+            const ok = await this.embedServer.healthCheck(1500).catch(() => false);
+            checks.push({
+                id: 'backend',
+                label: '嵌入后端',
+                ok,
+                detail: ok ? this.embedServer.baseUrl : (this.embedServer.lastError ?? '健康检查未通过'),
+            });
+        }
+        else if (this.cfg.vector.provider === 'off') {
+            checks.push({ id: 'backend', label: '嵌入后端', ok: null, detail: '已关闭（纯词法检索）' });
+        }
+        else if (!this.cfg.vector.configured) {
+            checks.push({ id: 'backend', label: '嵌入后端', ok: null, detail: '未配置（纯词法检索）' });
+        }
+        else {
+            const ok = await this.embed.healthCheck(2000).catch(() => false);
+            checks.push({
+                id: 'backend',
+                label: '嵌入后端',
+                ok,
+                detail: ok ? this.cfg.vector.endpoint : `${this.cfg.vector.endpoint} 无法访问`,
+            });
+        }
+        const free = freeDiskBytes(this.cfg.vector.installRoot);
+        checks.push({
+            id: 'disk',
+            label: '安装目录磁盘',
+            ok: free === null ? null : free > 512 * 1024 * 1024,
+            detail: free === null ? '读不到（跳过检查）' : `剩余 ${(free / 1073741824).toFixed(1)} GB`,
+        });
+        const installDirOk = canExecute(this.cfg.vector.installRoot);
+        checks.push({
+            id: 'install-dir',
+            label: '安装目录权限',
+            ok: installDirOk,
+            detail: installDirOk === null ? '目录不存在（尚未安装）' : (installDirOk ? '可写' : '不可写：安装会失败'),
+        });
+        const storeDirOk = canExecute(this.cfg.storeDir);
+        checks.push({
+            id: 'store',
+            label: '记忆目录',
+            ok: storeDirOk,
+            detail: storeDirOk === null ? this.cfg.storeDir : (storeDirOk ? '可写' : '不可写：记忆无法落盘'),
+        });
+        return {
+            platform: {
+                platform: info.platform,
+                arch: info.arch,
+                termux: info.termux,
+                cpuCount: info.cpuCount,
+                totalMemMb: info.totalMemMb,
+                availableMemMb: info.availableMemMb,
+                glibcLoader: info.glibcLoader,
+            },
+            summary: describePlatform(info, {
+                runtimeSource: this.cfg.vector.runtimeSource,
+                distro: env.distro,
+                packageManager: env.packageManager?.kind ?? null,
+            }),
+            provider: this.cfg.vector.provider,
+            checks,
+        };
+    }
+    private environmentSnapshot(): {
+        os: string;
+        arch: string;
+        distro: string | null;
+        packageManager: string | null;
+        systemLlamaServer: string | null;
+    } {
+        const env = detectRuntimeEnvironment();
+        return {
+            os: env.platform,
+            arch: env.arch,
+            distro: env.distro,
+            packageManager: env.packageManager?.kind ?? null,
+            systemLlamaServer: env.systemLlamaServer,
+        };
+    }
+    private systemRuntimeOptions(): {
+        systemExe: string | null;
+        preferSystem: boolean;
+    } {
+        return {
+            systemExe: this.cfg.vector.runtimeMode === 'managed' ? null : this.cfg.vector.systemExe,
+            preferSystem: this.cfg.vector.runtimeMode === 'system',
+        };
+    }
+    private installSnapshot(): InstallProgress & {
+        installed: boolean;
+        root: string;
+    } {
+        const root = this.cfg.vector.installRoot;
+        const modelFile = this.cfg.vector.installModel.file;
+        const detected = detectInstalled(root, modelFile, this.systemRuntimeOptions());
+        const installed = detected !== null;
+        const progress = this.installer?.progress ?? {
+            phase: 'idle' as const,
+            message: '',
+            receivedBytes: 0,
+            totalBytes: null,
+            error: null,
+            paths: detected ?? null,
+        };
+        return { ...progress, installed, root };
+    }
+    async modelsReport(force = false): Promise<{
+        catalog: Array<{
+            id: string;
+            label: string;
+            note: string;
+            dims: number;
+            pooling: PoolingKind;
+            languages: string;
+            contextTokens: number;
+            sizeBytes: number;
+            installed: boolean;
+            variants: Array<{
+                id: string;
+                label: string;
+                bytes: number;
+                file: string;
+                installed: boolean;
+            }>;
+        }>;
+        current: {
+            presetId: string;
+            variantId: string;
+            modelLabel: string;
+            file: string;
+            dims: number;
+            pooling: PoolingKind;
+            flavor: RuntimeFlavor | 'auto';
+            model: string;
+        };
+        hardware: HostHardware | null;
+        recommendation: ReturnType<typeof recommendModel> | null;
+        locale: string;
+        records: number;
+    }> {
+        const root = this.cfg.vector.installRoot;
+        const catalog = EMBEDDING_MODELS.map((model) => ({
+            id: model.id,
+            label: model.label,
+            note: model.note,
+            dims: model.dims,
+            pooling: model.pooling,
+            languages: model.languages,
+            contextTokens: model.contextTokens,
+            sizeBytes: variantBytes(model, this.cfg.vector.presetId === model.id ? this.cfg.vector.variantId : undefined),
+            installed: model.variants.some((variant) => detectInstalled(root, variant.file, this.systemRuntimeOptions()) !== null),
+            variants: model.variants.map((variant) => ({
+                id: variant.id, label: variant.label, bytes: variant.bytes, file: variant.file,
+                installed: detectInstalled(root, variant.file, this.systemRuntimeOptions()) !== null,
+            })),
+        }));
+        const records = this.store.allScopes().reduce((n, s) => n + s.records.size, 0);
+        const locale = safeLocale();
+        let hardware: HostHardware | null = null;
+        try {
+            hardware = await this.hardwareSnapshot(force);
+        }
+        catch {
+            hardware = null;
+        }
+        const recommendation = hardware === null
+            ? null
+            : recommendModel({ hardware, locale, recordCount: records, currentModelId: this.cfg.vector.presetId });
+        return {
+            catalog,
+            current: {
+                presetId: this.cfg.vector.presetId,
+                variantId: this.cfg.vector.variantId,
+                modelLabel: this.cfg.vector.modelLabel,
+                file: this.cfg.vector.installModel.file,
+                dims: this.cfg.vector.dims,
+                pooling: this.cfg.vector.pooling,
+                flavor: this.cfg.vector.flavor,
+                model: this.cfg.vector.model,
+            },
+            hardware,
+            recommendation,
+            locale,
+            records,
+        };
+    }
+    private async hardwareSnapshot(force = false): Promise<HostHardware> {
+        const now = Date.now();
+        if (!force && this.hardwareCache !== null && now - this.hardwareAt < 600000)
+            return this.hardwareCache;
+        const hw = await probeHardware({ dir: this.cfg.vector.installRoot });
+        this.hardwareCache = hw;
+        this.hardwareAt = now;
+        return hw;
+    }
+    private vectorIdentityKey(): string {
+        return `${this.cfg.vector.model}\u0000${this.cfg.vector.dims}\u0000${this.cfg.vector.pooling}`;
+    }
+    private handleVectorIdentityChange(previous: string): {
+        identityChanged: boolean;
+        cleared: number;
+    } {
+        const next = this.vectorIdentityKey();
+        this.store.setVecIdentity(this.cfg.vector.model, this.cfg.vector.dims, this.cfg.vector.pooling);
+        this.embedCache?.setIdentity({
+            model: this.cfg.vector.model,
+            dims: this.cfg.vector.dims,
+            ...(this.cfg.vector.pooling !== undefined && this.cfg.vector.pooling !== 'auto' ? { pooling: this.cfg.vector.pooling } : {}),
+        });
+        if (next === previous) {
+            this.refreshCapabilities('vector:model');
+            return { identityChanged: false, cleared: 0 };
+        }
+        this.vectorIdentityGeneration += 1;
+        try {
+            this.embedServer?.stop();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts:model-switch", error); }
+        this.embedServer = null;
+        this.embedKeepAlive?.stop();
+        this.embedKeepAlive = null;
+        this.docEmbedQueue.clear();
+        this.embedServerReady = false;
+        this.embedServerWarmSince = null;
+        this.warmSkipLogged = false;
+        this.embed = this.createEmbed();
+        this.embedCache?.setIdentity({
+            model: this.cfg.vector.model,
+            dims: this.cfg.vector.dims,
+            ...(this.cfg.vector.pooling !== undefined && this.cfg.vector.pooling !== 'auto' ? { pooling: this.cfg.vector.pooling } : {}),
+        });
+        this.discoverScopes();
+        let cleared = 0;
+        for (const scopeStore of this.store.allScopes()) {
+            cleared += scopeStore.vectors.size;
+            scopeStore.vectors.clear();
+            scopeStore.embedPending.clear();
+            for (const id of scopeStore.records.keys())
+                scopeStore.embedPending.add(id);
+            scopeStore.vectorsDirty = true;
+        }
+        this.annIndexes.clear();
+        this.store.scheduleFlush();
+        this.vectorRebuildPending = true;
+        this.recordPanelAction('vector:identity-change', {
+            from: previous,
+            to: next,
+            clearedRecords: cleared,
+            generation: this.vectorIdentityGeneration,
+        });
+        this.refreshCapabilities('vector:model');
+        if (this.cfg.vector.enabled && this.cfg.vector.configured && this.cfg.vector.provider !== 'local')
+            void this.retryPendingEmbeds().catch(() => { });
+        return { identityChanged: true, cleared };
+    }
+    private applyModelSelection(override: ModelOverride): {
+        flavor: RuntimeFlavor | 'auto';
+        model: string;
+        dims: number;
+        pooling: PoolingKind;
+        identityChanged: boolean;
+        cleared: number;
+    } {
+        const previous = this.vectorIdentityKey();
+        const synthetic: VectorConfigInput = override.custom !== undefined
+            ? { customModel: override.custom }
+            : { ...(override.preset !== undefined ? { preset: override.preset } : {}), ...(override.variant !== undefined ? { variant: override.variant } : {}) };
+        const sel = resolveModelSelection(synthetic);
+        const cfg = this.cfg.vector;
+        cfg.installModel = {
+            file: sel.file,
+            ...(sel.bytes !== undefined ? { bytes: sel.bytes } : {}),
+            ...(sel.sources.length > 0 ? { sources: sel.sources } : {}),
+        };
+        cfg.presetId = sel.presetId;
+        cfg.variantId = sel.variantId;
+        cfg.modelLabel = sel.label;
+        cfg.pooling = sel.pooling;
+        cfg.dims = sel.dims;
+        cfg.model = sel.modelName;
+        cfg.spawn.pooling = sel.pooling;
+        if (override.flavor !== undefined)
+            cfg.flavor = override.flavor;
+        cfg.spawn.gpuLayers = cfg.flavor === 'cpu' || cfg.flavor === 'auto' ? 0 : (cfg.spawn.gpuLayers || 99);
+        writeModelState(cfg.installRoot, {
+            presetId: sel.presetId === 'custom' ? undefined : sel.presetId,
+            variantId: sel.variantId === 'custom' ? undefined : sel.variantId,
+            ...(override.custom !== undefined ? { customModel: override.custom } : {}),
+            ...(override.flavor !== undefined ? { flavor: override.flavor } : {}),
+        });
+        const change = this.handleVectorIdentityChange(previous);
+        return {
+            flavor: cfg.flavor,
+            model: cfg.model,
+            dims: cfg.dims,
+            pooling: cfg.pooling,
+            ...change,
+        };
+    }
+    selectVectorModel(override: ModelOverride = {}): {
+        ok: true;
+        model: string;
+        dims: number;
+        pooling: PoolingKind;
+        identityChanged: boolean;
+        cleared: number;
+    } {
+        const result = this.applyModelSelection(override);
+        const model = this.cfg.vector.installModel;
+        if (detectInstalled(this.cfg.vector.installRoot, model.file, this.systemRuntimeOptions()))
+            this.adoptInstalledBackend();
+        return {
+            ok: true,
+            model: result.model,
+            dims: result.dims,
+            pooling: result.pooling,
+            identityChanged: result.identityChanged,
+            cleared: result.cleared,
+        };
+    }
+    private bootstrapVectorBackend(): void {
+        if (process.env.NODE_TEST_CONTEXT !== undefined)
+            return;
+        if ((process.env.DSH_MEMORY_AUTO_BOOTSTRAP ?? '').trim() === 'off')
+            return;
+        if (this.bootstrapping)
+            return;
+        this.bootstrapping = true;
+        void this.runBootstrapFlow().finally(() => { this.bootstrapping = false; });
+    }
+    private async runBootstrapFlow(): Promise<void> {
+        const cfg = this.cfg.vector;
+        try {
+            if (await this.tryAdoptLocalEndpoint())
+                return;
+            const env = detectRuntimeEnvironment();
+            const termux = env.termux || env.platform === 'android';
+            const hasSystemServer = (cfg.systemExe ?? env.systemLlamaServer) !== null;
+            const hasPkg = env.packageManager?.kind === 'pkg';
+            const managedSupported = supportsManagedRuntime(env.platform, env.arch);
+            const decided = planVectorBootstrap({
+                autoBootstrap: cfg.autoBootstrap,
+                provider: cfg.provider,
+                endpointConfigured: cfg.endpointConfigured,
+                spawnExplicit: cfg.spawnExplicit,
+                configured: cfg.configured,
+                termux,
+                hasSystemServer,
+                hasPkg,
+                managedSupported,
+            });
+            this.bootstrapLog(`decision=${decided} os=${env.platform}/${env.arch} distro=${env.distro ?? '-'} pm=${env.packageManager?.kind ?? '-'} ` +
+                `termux=${termux} sys=${hasSystemServer} managed=${managedSupported} configured=${cfg.configured} ` +
+                `endpointExplicit=${cfg.endpointConfigured} spawnExplicit=${cfg.spawnExplicit} provider=${cfg.provider}`);
+            if (decided === 'none') {
+                if (!cfg.configured && !hasSystemServer && env.packageManager !== null && cfg.autoBootstrap !== 'always') {
+                    this.bootstrapLog(`hint 未自动安装：可执行 \`${env.packageManager.bin} ${env.packageManager.install.join(' ')}\` 后重启；` +
+                        `或设 retrieval.vector.autoBootstrap: 'always' 让插件托管下载运行时与模型`);
+                }
+                return;
+            }
+            await this.runBootstrap(decided);
+        }
+        catch (error) {
+            this.bootstrapLog(`自举流程失败（已忽略）：${(error as Error)?.message ?? String(error)}`);
+        }
+    }
+    private async tryAdoptLocalEndpoint(): Promise<boolean> {
+        const cfg = this.cfg.vector;
+        if (cfg.configured || cfg.endpointConfigured || cfg.spawnExplicit)
+            return false;
+        if (cfg.provider !== 'local' || cfg.autoBootstrap === 'off')
+            return false;
+        const found = await discoverLocalEndpoint({ expectedDims: cfg.dims, modelHint: cfg.model });
+        if (found === null) {
+            this.bootstrapLog('discovery none（未发现可用的本机端点）');
+            return false;
+        }
+        this.bootstrapLog(`discovery found ${found.label} ${found.endpoint} model=${found.model} dims=${found.dims}`);
+        const wanted = cfg.model.toLowerCase();
+        const sameModel = found.model.toLowerCase() === wanted || found.model.toLowerCase().startsWith(`${wanted}:`);
+        if (!sameModel) {
+            this.bootstrapLog(`discovery 找到 ${found.label}，但模型 ${found.model} 与当前 ${cfg.model} 不一致，未采用（避免向量空间混用）；` +
+                `可把 retrieval.vector.model 改成 ${found.model} 后重启`);
+            return false;
+        }
+        cfg.provider = found.provider;
+        cfg.endpoint = found.endpoint;
+        cfg.configured = true;
+        cfg.enabled = true;
+        cfg.endpointConfigured = true;
+        cfg.spawnConfigured = false;
+        cfg.runtimeSource = 'none';
+        this.embed = this.createEmbed();
+        this.persistProviderOverride(found.provider);
+        this.startEmbedKeepAlive();
+        this.bootstrapLog(`adopted ${found.label}：provider=${found.provider} endpoint=${found.endpoint}（零下载）`);
+        return true;
+    }
+    private bootstrapLog(line: string): void {
+        try {
+            mkdirSync(this.cfg.vector.installRoot, { recursive: true });
+            appendFileSync(join(this.cfg.vector.installRoot, 'bootstrap.log'), `${new Date().toISOString()} ${line}\n`, 'utf8');
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+    }
+    private async runBootstrap(action: VectorBootstrapAction): Promise<void> {
+        const log = (message: string): void => {
+            console.warn(`[dsh-memory-local] Termux 自举：${message}`);
+            this.bootstrapLog(message);
+        };
+        try {
+            if (action === 'install-package') {
+                log('未检测到 llama-server，执行 pkg install -y llama-cpp（约 22MB）…');
+                const ok = await this.installSystemLlamaCpp();
+                if (!ok) {
+                    log('pkg install llama-cpp 失败，向量后端保持关闭（检索走词法）；之后可在面板手动安装');
+                    return;
+                }
+                const exe = findSystemLlamaServer();
+                if (exe === null) {
+                    log('安装完成但没找到 llama-server，向量后端保持关闭');
+                    return;
+                }
+                this.cfg.vector.systemExe = exe;
+                this.cfg.vector.runtimeMode = 'system';
+                this.cfg.vector.runtimeSource = 'system';
+                log(`系统 llama-server 就绪：${exe}`);
+            }
+            if (action === 'managed-install') {
+                log('本机没有系统 llama-server（autoBootstrap=always），改走托管下载：运行时 + 模型');
+            }
+            else if (action === 'download-model') {
+                const exe = this.cfg.vector.systemExe ?? findSystemLlamaServer();
+                if (exe !== null) {
+                    this.cfg.vector.systemExe = exe;
+                    if (this.cfg.vector.runtimeMode !== 'managed')
+                        this.cfg.vector.runtimeMode = 'system';
+                    this.cfg.vector.runtimeSource = 'system';
+                }
+                log(`系统 llama-server 就绪：${exe ?? '(未找到，回退托管)'}；只下模型，不需要运行时下载`);
+            }
+            this.installVectorBackend();
+        }
+        catch (error) {
+            log(`自举失败（已忽略）：${(error as Error)?.message ?? String(error)}`);
+        }
+    }
+    private installSystemLlamaCpp(): Promise<boolean> {
+        return new Promise((resolve) => {
+            const info = detectPlatform();
+            const prefix = info.prefix;
+            if (prefix === null)
+                return resolve(false);
+            const pkg = join(prefix, 'bin', 'pkg');
+            if (!existsSync(pkg))
+                return resolve(false);
+            let settled = false;
+            const timer = setTimeout(() => {
+                try {
+                    child.kill('SIGKILL');
+                }
+                catch (error) { noteError("source/memory-local/src/index.ts", error); }
+                finish(false);
+            }, 15 * 60000);
+            timer.unref?.();
+            const finish = (ok: boolean): void => {
+                if (settled)
+                    return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(ok);
+            };
+            let child: ReturnType<typeof spawn>;
+            try {
+                child = spawn(pkg, ['install', '-y', 'llama-cpp'], {
+                    env: { ...process.env, PATH: `${join(prefix, 'bin')}${delimiter}${process.env.PATH ?? ''}` },
+                    stdio: 'ignore',
+                    windowsHide: true,
+                });
+            }
+            catch {
+                finish(false);
+                return;
+            }
+            child.on('error', () => finish(false));
+            child.on('close', (code) => finish(code === 0));
+        });
+    }
+    installVectorBackend(override: ModelOverride = {}): void {
+        const { flavor } = this.applyModelSelection(override);
+        const model = this.cfg.vector.installModel;
+        if (detectInstalled(this.cfg.vector.installRoot, model.file, this.systemRuntimeOptions())) {
+            this.adoptInstalledBackend();
+            return;
+        }
+        const platformInfo = detectPlatform();
+        const runtimeEnv = detectRuntimeEnvironment();
+        if (shouldUseTermuxSystemRuntime({
+            termux: platformInfo.termux,
+            autoBootstrap: this.cfg.vector.autoBootstrap,
+            hasSystemServer: this.cfg.vector.systemExe !== null,
+            hasGlibcLoader: platformInfo.glibcLoader !== null,
+            hasPkg: runtimeEnv.packageManager?.kind === 'pkg',
+        })) {
+            this.bootstrapLog('install: Termux 缺少系统运行时且无 glibc loader —— 改走自举（pkg install llama-cpp → 只下模型）');
+            this.bootstrapVectorBackend();
+            return;
+        }
+        this.installer?.cancel();
+        this.installer = new VectorInstaller({
+            root: this.cfg.vector.installRoot,
+            model: {
+                file: model.file,
+                ...(model.bytes !== undefined ? { bytes: model.bytes } : {}),
+                ...(model.sources !== undefined ? { sources: model.sources } : {}),
+                ...(this.cfg.vector.modelSha256 !== '' ? { sha256: this.cfg.vector.modelSha256 } : {}),
+            },
+            ...(flavor === 'auto' ? {} : { flavor }),
+            ...(this.cfg.vector.runtimeSha256 !== undefined ? { runtimeSha256: this.cfg.vector.runtimeSha256 } : {}),
+            ...(this.cfg.vector.installModelSources && model.sources === undefined ? { modelSources: this.cfg.vector.installModelSources } : {}),
+            ...(this.cfg.vector.runtimeMode !== 'managed' && this.cfg.vector.systemExe !== null
+                ? { systemExe: this.cfg.vector.systemExe }
+                : {}),
+            ...(this.cfg.vector.runtimeMode === 'system' ? { preferSystem: true } : {}),
+            onProgress: (() => {
+                let lastPhase = '';
+                return (progress: InstallProgress) => {
+                    if (progress.phase !== lastPhase) {
+                        lastPhase = progress.phase;
+                        this.bootstrapLog(`installer phase=${progress.phase} ${progress.message}`);
+                    }
+                    if (progress.phase === 'done')
+                        this.adoptInstalledBackend();
+                };
+            })(),
+        });
+        this.installer.start();
+    }
+    cancelVectorInstall(): void {
+        this.installer?.cancel();
+    }
+    vectorInstallUsage(): {
+        bytes: number;
+        paths: string[];
+    } {
+        const paths = installPaths(this.cfg.vector.installRoot, this.cfg.vector.installModel.file);
+        const roots = [paths.dir, join(this.cfg.vector.installRoot, 'models')];
+        const files = [paths.logFile, `${paths.logFile}.pid`, `${paths.logFile}.err`];
+        let bytes = 0;
+        const seen: string[] = [];
+        for (const p of [...roots, ...files]) {
+            if (!existsSync(p))
+                continue;
+            seen.push(p);
+            bytes += pathSize(p);
+        }
+        return { bytes, paths: seen };
+    }
+    uninstallVectorBackend(): {
+        removed: boolean;
+        reason: 'REMOVED' | 'NOT_INSTALLED' | 'EXTERNAL_BACKEND';
+        freedBytes: number;
+        paths: string[];
+    } {
+        const root = this.cfg.vector.installRoot;
+        const configuredExe = this.cfg.vector.spawn.exe;
+        if (configuredExe && !isInside(root, configuredExe)) {
+            return { removed: false, reason: 'EXTERNAL_BACKEND', freedBytes: 0, paths: [] };
+        }
+        const usage = this.vectorInstallUsage();
+        if (usage.paths.length === 0) {
+            return { removed: false, reason: 'NOT_INSTALLED', freedBytes: 0, paths: [] };
+        }
+        try {
+            this.embedServer?.stop();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        const removedPaths: string[] = [];
+        for (const p of usage.paths) {
+            if (!isInside(root, p))
+                continue;
+            if (isInside(p, this.cfg.storeDir) || resolve(p) === resolve(this.cfg.storeDir))
+                continue;
+            try {
+                rmSync(p, { recursive: true, force: true });
+                removedPaths.push(p);
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        }
+        this.cfg.vector.configured = false;
+        this.cfg.vector.spawnConfigured = false;
+        this.cfg.vector.enabled = false;
+        this.embedServer = null;
+        this.refreshCapabilities('vector:uninstall');
+        return { removed: true, reason: 'REMOVED', freedBytes: usage.bytes, paths: removedPaths };
+    }
+    wipeAllRecords(): {
+        removed: number;
+        scopes: string[];
+    } {
+        this.discoverScopes();
+        let removed = 0;
+        const scopes: string[] = [];
+        for (const scope of this.store.allScopes()) {
+            const ids = [...scope.records.keys()];
+            if (ids.length === 0)
+                continue;
+            let local = 0;
+            for (const id of ids)
+                if (scope.remove(id))
+                    local += 1;
+            removed += local;
+            scopes.push(scope.scope);
+        }
+        this.annIndexes.clear();
+        try {
+            this.store.flush();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        return { removed, scopes };
+    }
+    private adoptInstalledBackend(): void {
+        const paths = detectInstalled(this.cfg.vector.installRoot, this.cfg.vector.installModel.file, this.systemRuntimeOptions());
+        if (!paths)
+            return;
+        this.cfg.vector.configured = true;
+        this.cfg.vector.spawnConfigured = true;
+        this.cfg.vector.enabled = true;
+        this.cfg.vector.runtimeSource = paths.system === true ? 'system' : 'managed';
+        this.cfg.vector.spawn = {
+            ...this.cfg.vector.spawn,
+            enabled: true,
+            exe: this.cfg.vector.spawn.exe ?? paths.exe,
+            model: pickSpawnModel(this.cfg.vector.installModel.file, this.cfg.vector.spawn.model, paths.model),
+            cwd: this.cfg.vector.spawn.cwd ?? paths.cwd,
+            logFile: this.cfg.vector.spawn.logFile ?? paths.logFile,
+            pooling: this.cfg.vector.pooling,
+            gpuLayers: this.cfg.vector.flavor === 'cpu' || this.cfg.vector.flavor === 'auto' ? 0 : (this.cfg.vector.spawn.gpuLayers || 99),
+            port: this.cfg.vector.spawn.port,
+        };
+        if (!this.embedServer) {
+            this.startEmbedServer();
+            this.refreshCapabilities('vector:installed');
+            return;
+        }
+        void this.ensureEmbedServer(60000).catch(() => { });
+        this.refreshCapabilities('vector:installed');
+    }
+    consolidateNow(): {
+        created: string[];
+        merged: number;
+    } {
+        const created: string[] = [];
+        let merged = 0;
+        if (!this.cfg.cognitive.consolidationEnabled)
+            return { created, merged };
+        this.discoverScopes();
+        const now = Date.now();
+        for (const scopeStore of this.store.allScopes()) {
+            const scopeHasVectors = scopeStore.vectors.size > 0;
+            const retired = new Set(this.supersededIds());
+            const candidates = [...scopeStore.records.values()].filter((rec) => {
+                if (retired.has(rec.id))
+                    return false;
+                if (!isRecordVisible(rec, { now }))
+                    return false;
+                const extra = rec as {
+                    conflictWith?: string[];
+                    validUntil?: number;
+                };
+                if (Array.isArray(extra.conflictWith) && extra.conflictWith.length > 0)
+                    return false;
+                if (extra.validUntil !== undefined)
+                    return false;
+                if (isHierarchySummary(rec))
+                    return false;
+                return true;
+            });
+            if (candidates.length < 2)
+                continue;
+            let clusters: ReturnType<typeof clusterRecords>['clusters'];
+            try {
+                clusters = clusterRecords(candidates, {
+                    threshold: this.cfg.cognitive.consolidationThreshold,
+                    ...(scopeHasVectors
+                        ? { vectors: scopeStore.vectors }
+                        : {
+                            lexicalFallback: this.cfg.cognitive.consolidationLexicalFallback,
+                            lexicalThreshold: this.cfg.cognitive.consolidationLexicalThreshold,
+                        }),
+                }).clusters.slice(0, this.cfg.cognitive.consolidationMaxClusters);
+            }
+            catch {
+                continue;
+            }
+            for (const cluster of clusters) {
+                try {
+                    const plan = planConsolidation(cluster, { maxChars: this.cfg.maxRecordChars, now });
+                    if (plan === null)
+                        continue;
+                    const applied = applyConsolidationPlan(this.store, plan);
+                    if (applied.record !== undefined) {
+                        created.push(applied.record.id);
+                        this.ledger.append('consolidate', applied.record.id, plan.scope);
+                        const mergedCount = Math.max(0, plan.supersedes.length - 1);
+                        merged += mergedCount;
+                        this.events.consolidated({
+                            scope: plan.scope,
+                            id: applied.record.id,
+                            kind: plan.kind,
+                            merged: mergedCount,
+                            sources: [...plan.consolidatedFrom],
+                        });
+                    }
+                }
+                catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            }
+        }
+        if (created.length > 0)
+            this.store.scheduleFlush();
+        return { created, merged };
+    }
+    private annFilePath(scope: string): string {
+        return join(this.cfg.storeDir, scopeFileName(scope).replace(/\.jsonl$/, '.ann.json'));
+    }
+    private loadPersistedAnn(scope: string, scopeStore: ScopeStore): ReturnType<typeof HnswLiteIndex.fromJSON> | undefined {
+        if (this.cfg.vector.ann.prefer === 'hnswlib')
+            return undefined;
+        const file = this.annFilePath(scope);
+        if (!existsSync(file))
+            return undefined;
+        try {
+            type AnnSnapshot = ReturnType<HnswLiteIndex['toJSON']>;
+            const parsed = JSON.parse(readFileSync(file, 'utf8')) as Omit<AnnSnapshot, 'vectors'> & {
+                vectors?: unknown;
+            };
+            if (parsed.dims !== this.cfg.vector.dims)
+                return undefined;
+            if (!Array.isArray(parsed.ids) || parsed.ids.length !== scopeStore.vectors.size)
+                return undefined;
+            for (const id of parsed.ids) {
+                if (!scopeStore.vectors.has(id))
+                    return undefined;
+            }
+            if (!Array.isArray(parsed.vectors))
+                return undefined;
+            let vectors: number[][];
+            if (parsed.vectors.length > 0 && typeof parsed.vectors[0] === 'string') {
+                if (!parsed.vectors.every((item): item is string => typeof item === 'string'))
+                    return undefined;
+                vectors = parsed.vectors.map((item) => {
+                    const decoded = decodeVec(item);
+                    if (decoded === null)
+                        throw new Error('bad ANN vector snapshot');
+                    return [...decoded];
+                });
+            }
+            else {
+                vectors = parsed.vectors as number[][];
+            }
+            return HnswLiteIndex.fromJSON({ ...parsed, vectors } as AnnSnapshot, { dims: this.cfg.vector.dims });
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:ann-load', error);
+            return undefined;
+        }
+    }
+    private persistAnn(scope: string, index: unknown): void {
+        if (!(index instanceof HnswLiteIndex))
+            return;
+        try {
+            const file = this.annFilePath(scope);
+            const tmp = `${file}.tmp`;
+            const snapshot = index.toJSON();
+            writeFileSync(tmp, JSON.stringify({
+                ...snapshot,
+                vectors: snapshot.vectors.map((vector) => encodeVec(Float32Array.from(vector), this.cfg.vector.compression)),
+            }), 'utf8');
+            renameSync(tmp, file);
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:ann-save', error);
+        }
+    }
+    private async maintainAnnIndexes(): Promise<void> {
+        if (!this.cfg.vector.ann.enabled)
+            return;
+        for (const scopeStore of this.store.allScopes()) {
+            const scope = scopeStore.scope;
+            const total = scopeStore.vectors.size;
+            if (!shouldUseAnn(total, this.cfg.vector.ann.minSize))
+                continue;
+            const current = this.annIndexes.get(scope);
+            if (current !== undefined && current.size === total)
+                continue;
+            if (this.annBuilding.has(scope))
+                continue;
+            if (current !== undefined && current.size < total) {
+                let added = 0;
+                for (const [id, vector] of scopeStore.vectors) {
+                    if (current.ids.has(id) || !scopeStore.records.has(id))
+                        continue;
+                    try {
+                        if (!current.index.insert(id, vector))
+                            continue;
+                        current.ids.add(id);
+                        current.size += 1;
+                        added += 1;
+                    }
+                    catch (error) { noteError('source/memory-local/src/index.ts:ann-insert', error); }
+                }
+                if (added > 0) {
+                    if (Date.now() - current.persistedAt > 30_000) {
+                        this.persistAnn(scope, current.index);
+                        current.persistedAt = Date.now();
+                    }
+                    if (current.size === total)
+                        continue;
+                }
+            }
+            this.annBuilding.add(scope);
+            try {
+                const loaded = this.loadPersistedAnn(scope, scopeStore);
+                if (loaded !== undefined) {
+                    this.annIndexes.set(scope, { index: loaded, size: total, ids: new Set(scopeStore.vectors.keys()), persistedAt: Date.now() });
+                    this.annBuilding.delete(scope);
+                    continue;
+                }
+                const index = await createAnnIndex({
+                    dims: this.cfg.vector.dims,
+                    prefer: this.cfg.vector.ann.prefer,
+                    ...(this.cfg.vector.ann.M !== undefined ? { M: this.cfg.vector.ann.M } : {}),
+                    ...(this.cfg.vector.ann.efConstruction !== undefined ? { efConstruction: this.cfg.vector.ann.efConstruction } : {}),
+                    ...(this.cfg.vector.ann.efSearch !== undefined ? { efSearch: this.cfg.vector.ann.efSearch } : {}),
+                    log: (message: string) => console.warn(`[dsh-memory-local] ${message}`),
+                });
+                const items = [...scopeStore.vectors]
+                    .filter(([id]) => scopeStore.records.has(id))
+                    .map(([id, vector]) => ({ id, vector }));
+                index.build(items);
+                this.annIndexes.set(scope, { index, size: total, ids: new Set(items.map((item) => item.id)), persistedAt: Date.now() });
+                this.persistAnn(scope, index);
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            finally {
+                this.annBuilding.delete(scope);
+            }
+        }
+    }
+    runHousekeeping(options: {
+        forcePurgeTombstones?: boolean;
+    } = {}): {
+        purged: string[];
+        evicted: string[];
+        dormant: string[];
+        archived: string[];
+        tombstones: string[];
+        consolidated: string[];
+        prunedScopes: string[];
+        attachmentsRemoved: number;
+        health?: {
+            score: number;
+            conflictRate: number;
+            duplicateRate: number;
+            quarantined: number;
+            pending: number;
+        };
+    } {
+        this.discoverScopes();
+        const frozen = (scope: string): boolean => this.isArchivedScope(scope);
+        const purged = this.store.purgeExpired(Date.now(), frozen);
+        const evicted = this.store.enforceLimit(this.cfg.maxRecordsPerScope, Date.now(), frozen);
+        if (this.cfg.maxRecordsTotal > 0) {
+            const scopes = this.store.allScopes().filter((s) => !frozen(s.scope));
+            const countLive = (): number => scopes.reduce((sum, s) => sum + [...s.records.values()].filter((record) => !isTombstonedRecord(record) && (record as { pinned?: boolean }).pinned !== true).length, 0);
+            let total = countLive();
+            while (total > this.cfg.maxRecordsTotal) {
+                let weakest: { id: string; store: ScopeStore } | undefined;
+                for (const s of scopes) {
+                    for (const record of s.records.values()) {
+                        if (isTombstonedRecord(record) || (record as { pinned?: boolean }).pinned === true)
+                            continue;
+                        if (weakest === undefined) {
+                            weakest = { id: record.id, store: s };
+                            continue;
+                        }
+                        const current = weakest.store.records.get(weakest.id);
+                        const weaker = current === undefined
+                            || record.importance < current.importance
+                            || (record.importance === current.importance && record.updatedAt < current.updatedAt);
+                        if (weaker)
+                            weakest = { id: record.id, store: s };
+                    }
+                }
+                if (weakest === undefined)
+                    break;
+                weakest.store.remove(weakest.id);
+                evicted.push(weakest.id);
+                total -= 1;
+            }
+        }
+        const liveScopes = this.store.allScopes().map((s) => s.scope).filter((scope) => !frozen(scope));
+        const dormant = this.cfg.cognitive.dormantAfterDays > 0
+            ? markDormant(this.store, {
+                afterDays: this.cfg.cognitive.dormantAfterDays,
+                maxImportance: this.cfg.cognitive.dormantMaxImportance,
+                scopes: liveScopes,
+            }).marked
+            : [];
+        const archived = this.cfg.cognitive.archiveLowValue
+            ? archiveLowValue(this.store, {
+                staleDays: this.cfg.cognitive.archiveLowValueAfterDays,
+                utilityBelow: this.cfg.cognitive.archiveLowValueUtility,
+                maxImportance: this.cfg.cognitive.archiveLowValueMaxImportance,
+                scopes: liveScopes,
+            }).archived
+            : [];
+        const tombstones = purgeTombstones(this.store, {
+            now: Date.now(),
+            ...(liveScopes.length > 0 ? { scopes: liveScopes } : {}),
+            ...(options.forcePurgeTombstones === true ? { force: true } : {}),
+        });
+        const consolidated = this.consolidateNow().created;
+        const attachmentsRemoved = this.collectGarbageAttachments();
+        void this.runReplayPass().catch((error) => { noteError('source/memory-local/src/index.ts:replay', error); });
+        const prunedScopes = pruneEmptySessionScopes(this.meta, {
+            maxAgeMs: this.cfg.sessionScopeMaxAgeDays * 86400000,
+            now: Date.now(),
+            hasRecords: (scope) => {
+                const scopeStore = this.store.peek(scope);
+                return scopeStore !== undefined && scopeStore.records.size > 0;
+            },
+            frozen: (scope) => frozen(scope),
+        });
+        let health;
+        try {
+            const report = this.healthReport();
+            health = { score: report.score, conflictRate: report.conflictRate, duplicateRate: report.duplicateRate, quarantined: report.quarantined, pending: report.pending };
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        this.store.scheduleFlush(0);
+        return { purged, evicted, dormant, archived, tombstones, consolidated, prunedScopes, attachmentsRemoved, ...(health !== undefined ? { health } : {}) };
+    }
+    private maintenanceTimer: ReturnType<typeof setInterval> | null = null;
+    private startMaintenance(): void {
+        this.maintenanceTimer = setInterval(() => {
+            this.runHousekeeping();
+            void this.maintainAnnIndexes();
+            this.store.scheduleFlush(0);
+        }, 3600000);
+        this.maintenanceTimer.unref?.();
+        this.embedRetryTimer = setInterval(() => {
+            void this.retryPendingEmbeds().catch(() => { });
+        }, 60000);
+        this.embedRetryTimer.unref?.();
+        this.capabilityProbeTimer = setInterval(() => {
+            void this.probeCapabilities().catch(() => { });
+        }, 60000);
+        this.capabilityProbeTimer.unref?.();
+        const initial = setTimeout(() => {
+            this.initialDrainTimer = null;
+            void this.retryPendingEmbeds().catch(() => { });
+        }, 5000);
+        initial.unref?.();
+        this.initialDrainTimer = initial;
+    }
+    private embedRetryTimer: ReturnType<typeof setInterval> | null = null;
+    private initialDrainTimer: ReturnType<typeof setTimeout> | null = null;
+    private embedServer: EmbedServerManager | null = null;
+    private queryTimeoutMs: number;
+    private installer: VectorInstaller | null = null;
+    private bootstrapping = false;
+    private hardwareCache: HostHardware | null = null;
+    private hardwareAt = 0;
+    private exitHook: (() => void) | null = null;
+    async retryPendingEmbeds(): Promise<number> {
+        if (!this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return 0;
+        try {
+            this.store.loadDiscovered();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        if (this.pendingEmbedCount === 0)
+            return 0;
+        if (!this.embed.isHealthy) {
+            const probe = await this.embed.embed(['ping'], undefined, { timeoutMs: this.cfg.vector.writeTimeoutMs }).catch(() => null);
+            if (!probe)
+                return 0;
+        }
+        return this.backfillAll({ throttleMs: 100 });
+    }
+    setDefaultScope(scope: 'session' | 'project' | 'global' | MemoryScope): void {
+        if (scope === 'session' || scope === 'project' || scope === 'global') {
+            this.defaultWriteScope = scope;
+            return;
+        }
+        this.defaultWriteScope = 'project';
+        this.projectScope = scope as MemoryScope;
+    }
+    setProjectScope(scope: MemoryScope): void {
+        this.projectScope = scope;
+    }
+    setLlmCapabilityProvider(provider: (() => CapabilityLlmInput) | null): void {
+        this.llmCapabilityProvider = provider;
+        this.refreshCapabilities('llm-route');
+    }
+    subscribeCapabilities(listener: (snapshot: CapabilitySnapshot) => void): () => void {
+        this.capabilityListeners.add(listener);
+        return () => { this.capabilityListeners.delete(listener); };
+    }
+    capabilities(): CapabilitySnapshot {
+        const diagnostics = this.retrievalDiagnostics();
+        const inject = this.injectSettings();
+        const enabled: Record<string, boolean> = {
+            vectorSearch: this.cfg.vector.enabled,
+            dualProcess: this.cfg.dualProcess.enabled,
+            graphExpansion: this.cfg.graphExpansion.enabled && inject.graph.enabled,
+            rerank: this.cfg.llm.enabled,
+            extract: inject.extract.enabled,
+            selfTune: inject.selfTune.enabled,
+            replay: inject.replay.enabled,
+            induction: inject.induction.enabled,
+        };
+        const features: Record<string, CapabilityFeatureInput> = Object.fromEntries(
+            MEMORY_FEATURE_SPECS.map((spec) => [spec.id, { enabled: enabled[spec.id] === true, requires: spec.requires }]),
+        );
+        const base = resolveCapabilitySnapshot({
+            vector: {
+                enabled: diagnostics.vectorEnabled,
+                configured: diagnostics.vectorConfigured,
+                healthy: diagnostics.vectorHealthy,
+                warming: diagnostics.warming,
+                model: this.cfg.vector.model,
+                dims: this.cfg.vector.dims,
+            },
+            llm: this.readLlmCapability(),
+            features,
+        }, {
+            revision: this.capabilityRevision,
+            ...(this.capabilityCause !== undefined ? { cause: this.capabilityCause } : {}),
+        });
+        return { ...base, usage: this.usageSnapshot() };
+    }
+    private usageSnapshot(): NonNullable<CapabilitySnapshot['usage']> {
+        const repo = this.analysisRepo;
+        const relations = repo.listRelations();
+        const conflicts = repo.listConflicts();
+        const snapshot = this.readAnalysisSnapshot();
+        const state = repo.loadState();
+        const inject = this.injectSettings();
+        const readAt = (key: string): number | undefined => {
+            const value = this.readRuntimeState(key);
+            if (value === null || typeof value !== 'object')
+                return undefined;
+            const lastAt = (value as { lastAt?: unknown }).lastAt;
+            return typeof lastAt === 'number' && Number.isFinite(lastAt) ? lastAt : undefined;
+        };
+        const extractRaw = this.readRuntimeState('extractDaily');
+        const dayKey = extractRaw !== null && typeof extractRaw === 'object' && typeof (extractRaw as { dayKey?: unknown }).dayKey === 'string'
+            ? (extractRaw as { dayKey: string }).dayKey
+            : '';
+        const count = extractRaw !== null && typeof extractRaw === 'object' && typeof (extractRaw as { count?: unknown }).count === 'number'
+            ? (extractRaw as { count: number }).count
+            : 0;
+        const selfTuneLast = readAt('selfTune');
+        const replayLast = readAt('replay');
+        const inductionLast = readAt('induction');
+        return {
+            llm: {
+                budgetTokens: this.cfg.llm.dailyBudgetTokens,
+                usedToday: this.rerankBudget.usedToday === undefined ? 0 : this.rerankBudget.usedToday,
+            },
+            analysis: {
+                ...(snapshot.engine !== undefined ? { engine: snapshot.engine } : {}),
+                ...(state.lastAnalyzedAt !== undefined ? { lastAnalyzedAt: state.lastAnalyzedAt } : {}),
+                ...(snapshot.mode !== undefined ? { mode: snapshot.mode } : {}),
+                relations: relations.length,
+                confirmed: relations.filter((item) => item.status === 'confirmed').length,
+                suggested: relations.filter((item) => item.status === 'suggested').length,
+                ignored: relations.filter((item) => item.status === 'ignored').length,
+                conflictsPending: conflicts.filter((item) => item.status === 'new' || item.status === 'pending_review').length,
+                clusters: snapshot.clusters.length,
+                paths: snapshot.paths.length,
+            },
+            background: {
+                extract: { dayKey, count, maxPerDay: inject.extract.maxPerDay },
+                ...(selfTuneLast !== undefined ? { selfTune: { lastAt: selfTuneLast, intervalHours: inject.selfTune.intervalHours } } : {}),
+                ...(replayLast !== undefined ? { replay: { lastAt: replayLast, intervalHours: inject.replay.intervalHours } } : {}),
+                ...(inductionLast !== undefined ? { induction: { lastAt: inductionLast, intervalHours: inject.induction.intervalHours } } : {}),
+            },
+        };
+    }
+    refreshCapabilities(reason?: string): CapabilitySnapshot {
+        this.capabilityRevision += 1;
+        if (reason !== undefined)
+            this.capabilityCause = reason;
+        const snapshot = this.capabilities();
+        for (const listener of [...this.capabilityListeners]) {
+            try {
+                listener(snapshot);
+            }
+            catch (error) {
+                noteError('source/memory-local/src/index.ts:capability-listener', error);
+            }
+        }
+        return snapshot;
+    }
+    markCapabilityChange(reason: string): void {
+        if (this.shuttingDown)
+            return;
+        this.capabilityChangeQueue?.mark(reason);
+    }
+    flushCapabilityChanges(): CapabilitySnapshot {
+        this.capabilityChangeQueue?.flushNow();
+        return this.capabilities();
+    }
+    async probeCapabilities(force = false): Promise<CapabilitySnapshot> {
+        if (this.shuttingDown || !this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return this.capabilities();
+        const now = Date.now();
+        if (this.capabilityProbeInFlight)
+            return this.capabilities();
+        if (!force && now - this.lastCapabilityProbeAt < CAPABILITY_PROBE_TTL_MS)
+            return this.capabilities();
+        this.capabilityProbeInFlight = true;
+        this.lastCapabilityProbeAt = now;
+        const before = this.embed.isHealthy;
+        try {
+            let healthy = false;
+            try {
+                healthy = await this.embed.healthCheck(2000);
+            }
+            catch {
+                healthy = false;
+            }
+            if (!this.shuttingDown && healthy !== before)
+                this.refreshCapabilities('probe:vector');
+        }
+        finally {
+            this.capabilityProbeInFlight = false;
+        }
+        return this.capabilities();
+    }
+    private readLlmCapability(): CapabilityLlmInput {
+        if (this.llmCapabilityProvider === null)
+            return { available: false, reason: 'llm-unavailable', source: 'none' };
+        try {
+            const llm = this.llmCapabilityProvider();
+            if (llm.available && llm.provider !== undefined && llm.model !== undefined
+                && !this.llmCircuit.allow(llm.provider, llm.model)) {
+                return {
+                    ...llm,
+                    available: false,
+                    reason: 'llm-circuit-open',
+                };
+            }
+            return {
+                ...llm,
+                ...(llm.available ? {} : { reason: llm.reason ?? 'llm-unavailable' }),
+            };
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:capability-llm', error);
+            return { available: false, reason: 'llm-probe-failed', source: 'none' };
+        }
+    }
+    private get defaultProjectScope(): MemoryScope {
+        return (this.projectScope ?? `project:${process.cwd()}`) as MemoryScope;
+    }
+    setLlmInvoke(invoke: LlmInvoke | null): void {
+        this.llmInvoke = invoke;
+    }
+    llmCallAllowed(provider: string, model: string): boolean {
+        return this.llmCircuit.allow(provider, model);
+    }
+    noteLlmOutcome(provider: string, model: string, ok: boolean): void {
+        const changed = ok
+            ? this.llmCircuit.success(provider, model)
+            : this.llmCircuit.failure(provider, model);
+        if (changed)
+            this.refreshCapabilities(ok ? 'llm:circuit-closed' : 'llm:circuit-open');
+    }
+    setLlmModelLabel(label: () => string): void {
+        this.llmModelLabel = label;
+    }
+    setRerankFetch(fetchImpl: typeof fetch | undefined): void {
+        this.rerankFetch = fetchImpl;
+    }
+    get activeDefaultScope(): 'session' | 'project' | 'global' {
+        return this.defaultWriteScope;
+    }
+    get activeProjectScope(): MemoryScope {
+        return this.defaultProjectScope;
+    }
+    private assertScopeAllowed(scope: MemoryScope): void {
+        if (scope === 'global') {
+            if (!this.cfg.globalEnabled)
+                throw memoryError('SCOPE_DISABLED', 'global scope is disabled by configuration');
+            return;
+        }
+        if (scope.startsWith('project:')) {
+            if (!this.cfg.projectEnabled)
+                throw memoryError('SCOPE_DISABLED', 'project scope is disabled by configuration');
+            return;
+        }
+        if (scope.startsWith('session:')) {
+            if (!this.cfg.sessionEnabled)
+                throw memoryError('SCOPE_DISABLED', 'session scope is disabled by configuration');
+            return;
+        }
+        if (!this.cfg.customEnabled)
+            throw memoryError('SCOPE_DISABLED', 'custom scopes are disabled by configuration');
+    }
+    private assertCustomScopeBudget(scope: MemoryScope): void {
+        if (!isCustomScope(scope))
+            return;
+        if (this.store.peek(scope) !== undefined || this.meta.has(scope))
+            return;
+        const loaded = this.store.allScopes().filter((s) => isCustomScope(s.scope)).length;
+        if (loaded < this.cfg.customMaxScopes && this.store.customScopeCount() < this.cfg.customMaxScopes)
+            return;
+        throw memoryError('SCOPE_LIMIT', `custom scope limit reached (${this.cfg.customMaxScopes}); reuse an existing scope instead. ${this.scopeInventory(5)}`);
+    }
+    scopeInventory(limit = 20): string {
+        const scopes = this.scopeStats();
+        const lines = scopes.slice(0, limit).map((s) => `${s.scope}(${s.records})`);
+        const rest = scopes.length - lines.length;
+        return rest > 0 ? `${lines.join(', ')}, …另有 ${rest} 个` : lines.join(', ');
+    }
+    resolveWriteScope(agent: unknown, requested?: string): MemoryScope {
+        const refs = this.scopeRefs(agent);
+        const want = requested?.trim();
+        if (want === undefined || want === '' || want.toLowerCase() === 'session') {
+            const session = this.cfg.sessionEnabled ? refs.session : undefined;
+            return writeScopeForDefault(this.defaultWriteScope, { ...refs, session });
+        }
+        if (want.toLowerCase() === 'project')
+            return refs.project;
+        if (want.toLowerCase() === 'global')
+            return 'global';
+        return requested as MemoryScope;
+    }
+    scopeRefs(agent: unknown): {
+        session?: MemoryScope;
+        project: MemoryScope;
+    } {
+        return resolveCurrentScopes(agent, { projectScope: this.projectScope });
+    }
+    projectKeyFor(agent: unknown): MemoryScope {
+        return this.scopeRefs(agent).project;
+    }
+    setSessionLookup(lookup: ((id: string) => unknown) | undefined): void {
+        this.sessionLookup = lookup;
+    }
+    setArchivedSessionLookup(lookup: (() => readonly string[] | undefined) | undefined): void {
+        this.archivedLookup = lookup;
+    }
+    setEventBus(bus: MemoryEventBus): void {
+        this.events = bus;
+    }
+    archivedSessionIds(): Set<string> {
+        const out = new Set<string>();
+        if (this.archivedLookup === undefined)
+            return out;
+        try {
+            const ids = this.archivedLookup();
+            if (Array.isArray(ids)) {
+                for (const id of ids) {
+                    if (typeof id === 'string' && id !== '')
+                        out.add(id);
+                }
+            }
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        return out;
+    }
+    private archivedSessionScopes(): Set<string> {
+        const out = new Set<string>();
+        for (const id of this.archivedSessionIds())
+            out.add(`session:${id}`);
+        return out;
+    }
+    private archivedScopeKeys(): Set<string> {
+        const out = this.archivedSessionScopes();
+        for (const entry of this.archive.list())
+            out.add(this.canonicalScope(entry.scope));
+        return out;
+    }
+    isArchivedSessionScope(scope: string): boolean {
+        if (typeof scope !== 'string' || !scope.startsWith('session:'))
+            return false;
+        return this.archivedSessionIds().has(scope.slice('session:'.length));
+    }
+    isArchivedScope(scope: string): boolean {
+        if (typeof scope !== 'string' || scope === '')
+            return false;
+        if (this.isArchivedSessionScope(scope))
+            return true;
+        const key = this.canonicalScope(scope);
+        return this.archive.has(key);
+    }
+    archiveScope(scope: string, by: string, note?: string): ScopeArchiveEntry {
+        const key = this.canonicalScope(scope);
+        if (!key.startsWith('project:')) {
+            throw memoryError('SCOPE_NOT_ARCHIVABLE', '只有会话作用域（随会话生命周期）与项目作用域（绑定工作区）可以归档；global 与自定义作用域不支持归档');
+        }
+        const entry = this.archive.archive(key, by, note);
+        if (entry === undefined)
+            throw memoryError('SCOPE_NOT_ARCHIVABLE', `无法归档作用域 ${key}`);
+        this.markCapabilityChange('scope:archive');
+        return entry;
+    }
+    restoreScope(scope: string): boolean {
+        const key = this.canonicalScope(scope);
+        const restored = this.archive.restore(key);
+        if (restored)
+            this.markCapabilityChange('scope:restore');
+        return restored;
+    }
+    archivedProjectScopes(): ScopeArchiveEntry[] {
+        return this.archive.list();
+    }
+    reconcileArchivedScopes(exists: (scope: string) => boolean): string[] {
+        return this.archive.reconcile(exists);
+    }
+    setWorkspaceExistsLookup(lookup: ((scope: string) => boolean | undefined) | undefined): void {
+        this.workspaceExists = lookup;
+    }
+    reconcileArchivedScopesNow(force = false): string[] {
+        const now = Date.now();
+        if (!force && now - this.archiveReconciledAt < ARCHIVE_RECONCILE_INTERVAL_MS)
+            return [];
+        this.archiveReconciledAt = now;
+        if (this.workspaceExists === undefined)
+            return [];
+        return this.archive.reconcile((scope) => {
+            const present = this.workspaceExists?.(scope);
+            return present !== false;
+        });
+    }
+    ensureSessionScope(sessionId: string): boolean {
+        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (id === '' || !this.cfg.sessionEnabled)
+            return false;
+        const scope = `session:${id}` as MemoryScope;
+        if (this.meta.get(scope) !== undefined)
+            return false;
+        this.meta.put(scope, {
+            description: '会话作用域：仅本会话可见的过程记忆；随会话归档与恢复（系统自动创建）。',
+            createdBy: 'system',
+            status: 'ready',
+        });
+        return true;
+    }
+    private filterEnabledRules(rules: readonly VisibilityRule[]): VisibilityRule[] {
+        const out: VisibilityRule[] = [];
+        const archived = this.archivedScopeKeys();
+        for (const raw of rules) {
+            const scope = this.canonicalScope(raw.scope);
+            if (archived.has(scope))
+                continue;
+            if (out.some((rule) => rule.scope === scope))
+                continue;
+            switch (scopeKind(scope)) {
+                case 'global':
+                    if (!this.cfg.globalEnabled)
+                        continue;
+                    break;
+                case 'project':
+                    if (!this.cfg.projectEnabled)
+                        continue;
+                    break;
+                case 'session':
+                    if (!this.cfg.sessionEnabled)
+                        continue;
+                    break;
+                default:
+                    if (!this.cfg.customEnabled)
+                        continue;
+                    break;
+            }
+            out.push({
+                scope,
+                ...(raw.read === false ? { read: false } : {}),
+                ...(raw.write === false ? { write: false } : {}),
+            });
+        }
+        return out;
+    }
+    private resolveVisibility(sessionId: string | undefined): {
+        config: SessionVisibilityConfig;
+        inherited: boolean;
+    } | undefined {
+        const own = sessionId ?? '';
+        let id = own;
+        const seen = new Set<string>();
+        while (id !== '' && !seen.has(id)) {
+            seen.add(id);
+            const found = this.visibility.get(id);
+            if (found !== undefined)
+                return { config: found, inherited: id !== own };
+            let parent: string | undefined;
+            try {
+                const session = this.sessionLookup?.(id) as {
+                    header?: {
+                        parentSession?: unknown;
+                    };
+                } | undefined;
+                parent = typeof session?.header?.parentSession === 'string' && session.header.parentSession !== ''
+                    ? session.header.parentSession
+                    : undefined;
+            }
+            catch {
+                parent = undefined;
+            }
+            id = parent ?? '';
+        }
+        return undefined;
+    }
+    private rawSessionIdOf(agent: unknown): string | undefined {
+        try {
+            const session = (agent as {
+                session?: {
+                    id?: unknown;
+                    header?: {
+                        id?: unknown;
+                    };
+                };
+            } | undefined)?.session;
+            const id = session?.header?.id ?? session?.id;
+            return typeof id === 'string' && id !== '' ? id : undefined;
+        }
+        catch {
+            return undefined;
+        }
+    }
+    private sessionChain(sessionId: string): string[] {
+        const out: string[] = [];
+        const seen = new Set<string>();
+        let id = sessionId;
+        while (id !== '' && !seen.has(id)) {
+            seen.add(id);
+            out.push(id);
+            let parent: string | undefined;
+            try {
+                const session = this.sessionLookup?.(id) as {
+                    header?: {
+                        parentSession?: unknown;
+                    };
+                } | undefined;
+                parent = typeof session?.header?.parentSession === 'string' && session.header.parentSession !== ''
+                    ? session.header.parentSession
+                    : undefined;
+            }
+            catch {
+                parent = undefined;
+            }
+            id = parent ?? '';
+        }
+        return out;
+    }
+    private resolveGrantChain(sessionId: string): ScopeGrant[] {
+        const out: ScopeGrant[] = [];
+        for (const id of this.sessionChain(sessionId))
+            out.push(...this.grants.list(id));
+        return out;
+    }
+    private validGrants(agent: unknown): ScopeGrant[] {
+        const sessionId = this.rawSessionIdOf(agent);
+        if (sessionId === undefined)
+            return [];
+        const out: ScopeGrant[] = [];
+        for (const grant of this.resolveGrantChain(sessionId)) {
+            const scope = this.canonicalScope(grant.scope);
+            if (!this.scopeEnabled(scope))
+                continue;
+            const meta = this.meta.get(scope);
+            if (meta !== undefined && grant.scopeGeneration !== meta.generation)
+                continue;
+            out.push({ ...grant, scope });
+        }
+        return out;
+    }
+    activeGrants(agent: unknown): ScopeGrant[] {
+        return this.validGrants(agent);
+    }
+    private baseDefaultScopes(agent: unknown): MemoryScope[] {
+        const refs = this.scopeRefs(agent);
+        const out: MemoryScope[] = [];
+        const push = (scope: MemoryScope | undefined, enabled: boolean): void => {
+            if (scope === undefined || !enabled || out.includes(scope))
+                return;
+            out.push(scope);
+        };
+        push(refs.session, this.cfg.sessionEnabled);
+        push(refs.project, this.cfg.projectEnabled);
+        push('global', this.cfg.globalEnabled);
+        return out;
+    }
+    defaultScopes(agent: unknown): MemoryScope[] {
+        return this.baseDefaultScopes(agent);
+    }
+    private defaultReadScopes(agent: unknown): MemoryScope[] {
+        const out = this.baseDefaultScopes(agent);
+        const archived = this.archivedScopeKeys();
+        const push = (scope: MemoryScope): void => {
+            if (archived.has(scope))
+                return;
+            if (out.includes(scope))
+                return;
+            out.push(scope);
+        };
+        const refs = this.scopeRefs(agent);
+        for (const raw of this.bindings.get(refs.project)) {
+            const scope = this.canonicalScope(raw);
+            if (scopeKind(scope) === 'session')
+                continue;
+            if (!this.scopeEnabled(scope))
+                continue;
+            push(scope);
+        }
+        return out;
+    }
+    private scopeEnabled(scope: MemoryScope): boolean {
+        switch (scopeKind(scope)) {
+            case 'global': return this.cfg.globalEnabled;
+            case 'project': return this.cfg.projectEnabled;
+            case 'session': return this.cfg.sessionEnabled;
+            default: return this.cfg.customEnabled;
+        }
+    }
+    visibilityPolicy(agent: unknown): VisibilityPolicyView {
+        const resolved = this.resolveVisibility(this.rawSessionIdOf(agent));
+        if (resolved === undefined) {
+            return {
+                level: DEFAULT_VISIBILITY_LEVEL,
+                scopes: this.defaultReadScopes(agent).map((scope) => ({ scope })),
+                source: 'default',
+            };
+        }
+        return {
+            level: resolved.config.level,
+            scopes: this.filterEnabledRules(resolved.config.scopes),
+            source: resolved.inherited ? 'inherited' : 'explicit',
+        };
+    }
+    visibleScopes(agent: unknown): MemoryScope[] | undefined {
+        const resolved = this.resolveVisibility(this.rawSessionIdOf(agent));
+        if (resolved === undefined || resolved.config.level === 'none')
+            return undefined;
+        return this.filterEnabledRules(resolved.config.scopes)
+            .filter((rule) => rule.read !== false)
+            .map((rule) => this.canonicalScope(rule.scope));
+    }
+    visibleKinds(agent: unknown, scope: string): string[] | undefined {
+        const policy = this.visibilityPolicy(agent);
+        if (policy.level === 'none')
+            return undefined;
+        const key = this.canonicalScope(scope);
+        const rule = policy.scopes.find((item) => this.canonicalScope(item.scope) === key);
+        if (rule === undefined)
+            return [];
+        if (rule.read === false)
+            return [];
+        return rule.kinds !== undefined && rule.kinds.length > 0 ? [...rule.kinds] : undefined;
+    }
+    private accessContext(agent: unknown): AccessContext {
+        const policy = this.visibilityPolicy(agent);
+        return {
+            level: policy.level,
+            scopes: policy.scopes,
+            enabled: {
+                global: this.cfg.globalEnabled,
+                project: this.cfg.projectEnabled,
+                session: this.cfg.sessionEnabled,
+                custom: this.cfg.customEnabled,
+            },
+            originOf: (scope) => scopeKind(scope),
+            grants: this.validGrants(agent),
+            archivedScopes: this.archivedScopeKeys(),
+        };
+    }
+    authorize(agent: unknown, request: AccessRequest): AccessDecision {
+        return authorizeAccess({ ...request, scope: this.canonicalScope(request.scope) }, this.accessContext(agent));
+    }
+    accessEvaluator(agent: unknown): (request: AccessRequest) => AccessDecision {
+        const context = this.accessContext(agent);
+        return (request) => authorizeAccess({ ...request, scope: this.canonicalScope(request.scope) }, context);
+    }
+    isRecordVisible(agent: unknown, scope: string, kind: string): boolean {
+        return this.authorize(agent, { scope, action: 'read', kind }).allowed;
+    }
+    isScopeReadable(agent: unknown, scope: string): boolean {
+        return this.authorize(agent, { scope, action: 'read' }).allowed;
+    }
+    isScopeWritable(agent: unknown, scope: string): boolean {
+        return this.authorize(agent, { scope, action: 'write' }).allowed;
+    }
+    isScopeOperable(agent: unknown, scope: string): boolean {
+        return this.isScopeWritable(agent, scope);
+    }
+    private visibilityFilterFor(agent: unknown): ((scope: string, kind: string) => boolean) | undefined {
+        if (this.visibilityPolicy(agent).level === 'none')
+            return undefined;
+        const evaluate = this.accessEvaluator(agent);
+        return (scope, kind) => evaluate({ scope, action: 'read', kind }).allowed;
+    }
+    sessionVisibility(sessionId: string): SessionVisibilityConfig | null {
+        if (typeof sessionId !== 'string' || sessionId.trim() === '')
+            return null;
+        const config = this.visibility.get(sessionId.trim());
+        return config === undefined ? null : config;
+    }
+    setSessionVisibility(sessionId: string, config: SessionVisibilityConfig | readonly string[] | null): SessionVisibilityConfig | null {
+        if (typeof sessionId !== 'string' || sessionId.trim() === '')
+            return null;
+        const normalized: SessionVisibilityConfig | null = config === null
+            ? null
+            : Array.isArray(config)
+                ? { scopes: (config as readonly string[]).map((scope) => ({ scope })), level: 'absolute' as VisibilityLevel }
+                : config as SessionVisibilityConfig;
+        const cleaned = normalized === null ? null : this.normalizeVisibilityConfig(normalized);
+        const written = this.visibility.set(sessionId.trim(), cleaned);
+        this.visibilityNotices.set(sessionId.trim(), { config: written, at: Date.now() });
+        this.markCapabilityChange('settings:visibility');
+        return written;
+    }
+    workspaceKeyFor(agent: unknown): MemoryScope {
+        return this.scopeRefs(agent).project;
+    }
+    workspaceBindings(agent: unknown): MemoryScope[] {
+        const workspace = this.workspaceKeyFor(agent);
+        return this.bindings.get(workspace).map((scope) => this.canonicalScope(scope));
+    }
+    setWorkspaceBindings(agent: unknown, scopes: readonly string[]): MemoryScope[] {
+        const workspace = this.workspaceKeyFor(agent);
+        const out: MemoryScope[] = [];
+        for (const raw of scopes) {
+            const normalized = normalizeScopeInput(typeof raw === 'string' ? raw : '');
+            if (!normalized.ok)
+                throw memoryError(normalized.code, normalized.message);
+            if (normalized.kind === 'all' || normalized.kind === 'current-session' || normalized.kind === 'current-project' || normalized.scope === undefined) {
+                throw memoryError('SCOPE_INVALID', `绑定必须是具体作用域键: ${JSON.stringify(raw)}`);
+            }
+            const scope = this.canonicalScope(normalized.scope);
+            if (scopeKind(scope) === 'session') {
+                throw memoryError('SCOPE_INVALID', '会话作用域不能绑定到工作区(它只属于某一次会话)');
+            }
+            if (!this.scopeEnabled(scope))
+                throw memoryError('SCOPE_DISABLED', `作用域 ${scope} 已被禁用,不能绑定`);
+            if (out.includes(scope))
+                continue;
+            out.push(scope);
+        }
+        const written = this.bindings.set(workspace, out);
+        this.markCapabilityChange('settings:bindings');
+        return written.map((scope) => this.canonicalScope(scope));
+    }
+    private normalizeVisibilityConfig(config: SessionVisibilityConfig): SessionVisibilityConfig {
+        const rules = cleanVisibilityRules(config.scopes);
+        if (rules === undefined || rules.length === 0) {
+            throw memoryError('SCOPE_EMPTY', '至少选择一个可见的记忆范围');
+        }
+        const out: VisibilityRule[] = [];
+        for (const rule of rules) {
+            const normalized = normalizeScopeInput(rule.scope);
+            if (!normalized.ok)
+                throw memoryError(normalized.code, normalized.message);
+            if (normalized.kind === 'all' || normalized.kind === 'current-session' || normalized.kind === 'current-project') {
+                throw memoryError('SCOPE_INVALID', `可见范围必须是具体作用域键: ${JSON.stringify(rule.scope)}`);
+            }
+            if (normalized.scope === undefined)
+                continue;
+            const scope = this.canonicalScope(normalized.scope);
+            if (out.some((item) => item.scope === scope))
+                continue;
+            out.push({
+                scope,
+                ...(rule.read === false ? { read: false } : {}),
+                ...(rule.write === false ? { write: false } : {}),
+            });
+        }
+        if (out.length === 0)
+            throw memoryError('SCOPE_EMPTY', '至少选择一个可见的记忆范围');
+        const level: VisibilityLevel = config.level === 'normal' || config.level === 'none' ? config.level : 'absolute';
+        return { scopes: out, level };
+    }
+    takeVisibilityNotice(agent: unknown): {
+        config: SessionVisibilityConfig | null;
+    } | undefined {
+        let id = this.rawSessionIdOf(agent) ?? '';
+        const seen = new Set<string>();
+        while (id !== '' && !seen.has(id)) {
+            seen.add(id);
+            const found = this.visibilityNotices.get(id);
+            if (found !== undefined) {
+                this.visibilityNotices.delete(id);
+                return { config: found.config };
+            }
+            let parent: string | undefined;
+            try {
+                const session = this.sessionLookup?.(id) as {
+                    header?: {
+                        parentSession?: unknown;
+                    };
+                } | undefined;
+                parent = typeof session?.header?.parentSession === 'string' && session.header.parentSession !== ''
+                    ? session.header.parentSession
+                    : undefined;
+            }
+            catch {
+                parent = undefined;
+            }
+            id = parent ?? '';
+        }
+        return undefined;
+    }
+    scopeKindStats(): Array<{
+        scope: MemoryScope;
+        kind: string;
+        records: number;
+    }> {
+        const out: Array<{
+            scope: MemoryScope;
+            kind: string;
+            records: number;
+        }> = [];
+        for (const scope of this.store.allScopes()) {
+            const counts = new Map<string, number>();
+            for (const record of scope.records.values())
+                counts.set(record.kind, (counts.get(record.kind) ?? 0) + 1);
+            for (const [kind, records] of [...counts].sort((a, b) => a[0].localeCompare(b[0]))) {
+                out.push({ scope: scope.scope, kind, records });
+            }
+        }
+        return out;
+    }
+    requestOutOfScope(agent: unknown, input: {
+        tool: string;
+        action?: VisibilityAction;
+        query: string;
+        description?: string;
+        mode?: ApprovalMode;
+        items: readonly VisibilityApprovalItem[];
+        signal?: AbortSignal;
+    }): Promise<VisibilityApprovalAnswer> {
+        if (input.items.length === 0)
+            return Promise.resolve({ outcome: 'allowed-once' });
+        if (input.signal?.aborted)
+            return Promise.resolve({ outcome: 'rejected' });
+        const sessionId = this.rawSessionIdOf(agent) ?? '';
+        const id = `vis-${Date.now().toString(36)}-${++this.approvalSeq}`;
+        const createdAt = Date.now();
+        const expiresAt = createdAt + VISIBILITY_APPROVAL_TTL_MS;
+        const description = typeof input.description === 'string' ? input.description.replace(/\s+/g, ' ').trim().slice(0, 500) : '';
+        const auditBase: ApprovalAuditEvent = {
+            at: createdAt,
+            event: 'requested',
+            id,
+            sessionId,
+            tool: input.tool,
+            action: input.action ?? 'read',
+            mode: input.mode ?? 'records',
+            scopes: [...new Set(input.items.map((item) => item.scope))],
+            count: input.items.length,
+            ...(description !== '' ? { description } : {}),
+        };
+        this.approvalAudit.append(auditBase);
+        return new Promise((resolve) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const onAbort = () => finish({ outcome: 'rejected' }, 'aborted');
+            const finish = (answer: VisibilityApprovalAnswer, why: 'timeout' | 'aborted'): void => {
+                const pending = this.pendingApprovals.get(id);
+                if (pending === undefined)
+                    return;
+                this.pendingApprovals.delete(id);
+                if (timer !== undefined)
+                    clearTimeout(timer);
+                try {
+                    input.signal?.removeEventListener('abort', onAbort);
+                }
+                catch (error) { noteError("source/memory-local/src/index.ts", error); }
+                this.approvalAudit.append({
+                    ...auditBase,
+                    at: Date.now(),
+                    event: why === 'timeout' ? 'timeout' : 'denied',
+                    outcome: answer.outcome,
+                });
+                pending.resolve(answer);
+            };
+            timer = setTimeout(() => finish({ outcome: 'timeout' }, 'timeout'), VISIBILITY_APPROVAL_TTL_MS);
+            timer.unref?.();
+            this.pendingApprovals.set(id, {
+                id,
+                sessionId,
+                tool: input.tool,
+                action: input.action ?? 'read',
+                query: input.query,
+                ...(description !== '' ? { description } : {}),
+                ...(input.mode !== undefined ? { mode: input.mode } : {}),
+                items: input.items.slice(0, VISIBILITY_APPROVAL_MAX_ITEMS).map((item) => ({
+                    ...item,
+                    tags: [...item.tags],
+                })),
+                createdAt,
+                expiresAt,
+                resolve: resolve,
+                timer,
+            });
+            try {
+                input.signal?.addEventListener('abort', onAbort, { once: true });
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        });
+    }
+    pendingVisibilityApprovals(sessionId?: string): VisibilityApprovalView[] {
+        const out: VisibilityApprovalView[] = [];
+        for (const pending of this.pendingApprovals.values()) {
+            if (sessionId !== undefined && sessionId !== '' && pending.sessionId !== sessionId)
+                continue;
+            out.push({
+                id: pending.id,
+                sessionId: pending.sessionId,
+                tool: pending.tool,
+                action: pending.action,
+                query: pending.query,
+                ...(pending.description !== undefined ? { description: pending.description } : {}),
+                ...(pending.mode !== undefined ? { mode: pending.mode } : {}),
+                items: pending.items.map((item) => ({
+                    ...item,
+                    content: item.content.length > 1200 ? `${item.content.slice(0, 1200)}…` : item.content,
+                    tags: [...item.tags],
+                })),
+                createdAt: pending.createdAt,
+                expiresAt: pending.expiresAt,
+            });
+        }
+        return out.sort((a, b) => a.createdAt - b.createdAt);
+    }
+    pendingVisibilityApprovalPresence(sessionId?: string): VisibilityApprovalPresence[] {
+        const out: VisibilityApprovalPresence[] = [];
+        for (const pending of this.pendingApprovals.values()) {
+            if (sessionId !== undefined && sessionId !== '' && pending.sessionId !== sessionId)
+                continue;
+            out.push({
+                id: pending.id,
+                sessionId: pending.sessionId,
+                tool: pending.tool,
+                action: pending.action,
+                ...(pending.mode !== undefined ? { mode: pending.mode } : {}),
+                createdAt: pending.createdAt,
+                expiresAt: pending.expiresAt,
+            });
+        }
+        return out.sort((a, b) => a.createdAt - b.createdAt);
+    }
+    answerVisibilityApproval(id: string, outcome: 'allowed-once' | 'rejected', allowedIds?: readonly string[]): boolean {
+        const pending = this.pendingApprovals.get(id);
+        if (pending === undefined)
+            return false;
+        this.pendingApprovals.delete(id);
+        if (pending.timer !== undefined)
+            clearTimeout(pending.timer);
+        let answer: VisibilityApprovalAnswer;
+        if (outcome !== 'allowed-once') {
+            answer = { outcome };
+        }
+        else if (Array.isArray(allowedIds)) {
+            const known = new Set(pending.items.map((item) => item.id));
+            const picked = [...new Set(allowedIds.map(String).filter((itemId) => known.has(itemId)))];
+            answer = picked.length === 0
+                ? { outcome: 'rejected' }
+                : picked.length === known.size
+                    ? { outcome: 'allowed-once' }
+                    : { outcome: 'allowed-once', allowedIds: picked };
+        }
+        else {
+            answer = { outcome: 'allowed-once' };
+        }
+        this.approvalAudit.append({
+            at: Date.now(),
+            event: answer.outcome === 'allowed-once' ? 'approved' : 'denied',
+            id,
+            sessionId: pending.sessionId,
+            tool: pending.tool,
+            action: pending.action,
+            mode: pending.mode ?? 'records',
+            scopes: [...new Set(pending.items.map((item) => item.scope))],
+            count: pending.items.length,
+            outcome: answer.outcome,
+        });
+        pending.resolve(answer);
+        return true;
+    }
+    private blockSessionIds(agent: unknown): string[] {
+        const sessionId = this.rawSessionIdOf(agent);
+        if (sessionId === undefined)
+            return [];
+        return this.sessionChain(sessionId);
+    }
+    private blockWorkspaceKey(agent: unknown): string {
+        return this.workspaceKeyFor(agent);
+    }
+    blocksFor(agent: unknown): MemoryBlock[] {
+        const out: MemoryBlock[] = [];
+        const seen = new Set<string>();
+        const push = (block: MemoryBlock): void => {
+            const key = block.scope !== undefined
+                ? `${block.level}\0scope\0${block.scope}`
+                : `${block.level}\0record\0${block.recordId ?? block.prefix ?? ''}`;
+            if (seen.has(key))
+                return;
+            seen.add(key);
+            out.push(block);
+        };
+        const workspace = this.blockWorkspaceKey(agent);
+        if (workspace !== '') {
+            for (const block of this.blocks.list('workspace', workspace))
+                push(block);
+        }
+        for (const sessionId of this.blockSessionIds(agent)) {
+            for (const block of this.blocks.list('session', sessionId))
+                push(block);
+        }
+        return out;
+    }
+    isScopeBlocked(agent: unknown, scope: string): boolean {
+        const key = this.canonicalScope(scope);
+        return this.blocksFor(agent).some((block) => block.scope === key);
+    }
+    isRecordBlocked(agent: unknown, record: {
+        id: string;
+        scope: string;
+    }): boolean {
+        const scope = this.canonicalScope(record.scope);
+        return this.blocksFor(agent).some((block) => blockMatchesRecord(block, { id: record.id, scope }));
+    }
+    private blockFilter(input: {
+        agent?: unknown;
+        sessionId?: string;
+        scopes?: readonly string[];
+    }): ((record: {
+        id: string;
+        scope: string;
+    }) => boolean) | undefined {
+        const blocks: MemoryBlock[] = [];
+        if (input.agent !== undefined) {
+            blocks.push(...this.blocksFor(input.agent));
+        }
+        else {
+            const sessionIds = typeof input.sessionId === 'string' && input.sessionId !== ''
+                ? this.sessionChain(input.sessionId)
+                : [];
+            for (const sessionId of sessionIds)
+                blocks.push(...this.blocks.list('session', sessionId));
+            for (const scope of input.scopes ?? []) {
+                const key = this.canonicalScope(scope);
+                if (!key.startsWith('project:'))
+                    continue;
+                blocks.push(...this.blocks.list('workspace', key));
+            }
+        }
+        if (blocks.length === 0)
+            return undefined;
+        const scopeBlocked = new Set<string>();
+        const recordIds = new Set<string>();
+        const prefixes: string[] = [];
+        for (const block of blocks) {
+            if (block.scope !== undefined)
+                scopeBlocked.add(this.canonicalScope(block.scope));
+            else if (block.recordId !== undefined)
+                recordIds.add(block.recordId);
+            else if (block.prefix !== undefined)
+                prefixes.push(block.prefix);
+        }
+        return (record) => {
+            if (scopeBlocked.has(this.canonicalScope(record.scope)))
+                return true;
+            if (recordIds.has(record.id))
+                return true;
+            return prefixes.some((prefix) => record.id.startsWith(prefix));
+        };
+    }
+    listBlocks(agent: unknown): MemoryBlockView[] {
+        return this.blocksFor(agent).map((block) => ({ ...block }));
+    }
+    sessionBlocks(sessionId: string): MemoryBlockView[] {
+        if (typeof sessionId !== 'string' || sessionId.trim() === '')
+            return [];
+        return this.blocks.list('session', sessionId.trim()).map((block) => ({ ...block }));
+    }
+    workspaceBlocks(workspace: string): MemoryBlockView[] {
+        if (typeof workspace !== 'string' || workspace.trim() === '')
+            return [];
+        const key = this.canonicalScope(workspace.trim());
+        return this.blocks.list('workspace', key).map((block) => ({ ...block }));
+    }
+    unblock(agent: unknown, match: {
+        level?: BlockLevel;
+        key?: string;
+        id?: string;
+        scope?: string;
+        recordId?: string;
+        prefix?: string;
+    }): {
+        level: BlockLevel;
+        removed: number;
+    }[] {
+        const out: Array<{
+            level: BlockLevel;
+            removed: number;
+        }> = [];
+        const levels: BlockLevel[] = match.level !== undefined ? [match.level] : ['session', 'workspace'];
+        const explicit = typeof match.key === 'string' && match.key.trim() !== '' ? match.key.trim() : undefined;
+        for (const level of levels) {
+            const keys = explicit !== undefined
+                ? [level === 'workspace' ? this.canonicalScope(explicit) : explicit]
+                : level === 'session' ? this.blockSessionIds(agent) : [this.blockWorkspaceKey(agent)];
+            for (const key of keys) {
+                if (key === '')
+                    continue;
+                const before = this.blocks.list(level, key);
+                if (before.length === 0)
+                    continue;
+                const canonicalMatch = match.scope !== undefined
+                    ? { ...match, scope: this.canonicalScope(match.scope) }
+                    : match;
+                const after = this.blocks.remove(level, key, canonicalMatch);
+                const removed = before.length - after.length;
+                if (removed > 0)
+                    out.push({ level, removed });
+            }
+        }
+        if (out.length > 0)
+            this.markCapabilityChange('blocks:unblock');
+        return out;
+    }
+    clearBlocks(agent: unknown, level: BlockLevel): number {
+        const keys = level === 'session' ? this.blockSessionIds(agent) : [this.blockWorkspaceKey(agent)];
+        let removed = 0;
+        for (const key of keys) {
+            if (key === '')
+                continue;
+            removed += this.blocks.list(level, key).length;
+            this.blocks.clear(level, key);
+        }
+        if (removed > 0)
+            this.markCapabilityChange('blocks:clear');
+        return removed;
+    }
+    async requestBlock(agent: unknown, input: MemoryBlockRequest): Promise<MemoryBlockResult> {
+        const level: BlockLevel = input.level === 'workspace' ? 'workspace' : 'session';
+        const sessionId = this.rawSessionIdOf(agent);
+        const workspace = this.blockWorkspaceKey(agent);
+        if (sessionId === undefined && level === 'session') {
+            return { outcome: 'unavailable', blocks: [], records: [] };
+        }
+        if (workspace === '' && level === 'workspace') {
+            return { outcome: 'unavailable', blocks: [], records: [] };
+        }
+        const scopeTarget = typeof input.scope === 'string' && input.scope.trim() !== ''
+            ? this.canonicalScope(input.scope.trim())
+            : undefined;
+        const idTarget = typeof input.id === 'string' && input.id.trim() !== '' ? input.id.trim() : undefined;
+        if (scopeTarget === undefined && idTarget === undefined) {
+            return { outcome: 'unavailable', blocks: [], records: [] };
+        }
+        const records: Array<{
+            id: string;
+            scope: string;
+            kind: string;
+        }> = [];
+        if (idTarget !== undefined) {
+            for (const record of this.getByIds([idTarget])) {
+                records.push({ id: record.id, scope: record.scope, kind: record.kind });
+            }
+            if (records.length === 0) {
+                records.push({ id: idTarget, scope: scopeTarget ?? '', kind: '' });
+            }
+        }
+        const containsRule = records.some((record) => record.kind === 'rule')
+            || (scopeTarget !== undefined && this.scopeHasRule(scopeTarget));
+        const needsApproval = input.approvedBy !== 'user' && (scopeTarget !== undefined || level === 'workspace' || containsRule);
+        if (needsApproval) {
+            const items: VisibilityApprovalItem[] = scopeTarget !== undefined
+                ? [{
+                        id: scopeTarget,
+                        scope: scopeTarget,
+                        kind: 'scope',
+                        content: this.scopeBlockSummary(scopeTarget),
+                        tags: [],
+                        importance: 1,
+                        updatedAt: Date.now(),
+                        reason: 'scope',
+                    }]
+                : records.map((record) => ({
+                    id: record.id,
+                    scope: record.scope,
+                    kind: record.kind,
+                    content: this.blockRecordSummary(record.id),
+                    tags: [],
+                    importance: 1,
+                    updatedAt: Date.now(),
+                    reason: 'scope' as const,
+                }));
+            const answer = normalizeApprovalAnswer(await this.requestOutOfScope(agent, {
+                tool: input.tool ?? 'memory_block',
+                action: 'write',
+                query: scopeTarget ?? idTarget ?? '',
+                ...(input.description !== undefined ? { description: input.description } : {}),
+                mode: 'block',
+                items,
+                ...(input.signal !== undefined ? { signal: input.signal } : {}),
+            }));
+            if (answer.outcome !== 'allowed-once') {
+                return { outcome: answer.outcome === 'timeout' ? 'timeout' : 'rejected', blocks: [], records, containsRule };
+            }
+            const allowed = answer.allowedIds !== undefined ? new Set(answer.allowedIds) : undefined;
+            if (allowed !== undefined) {
+                if (scopeTarget !== undefined && !allowed.has(scopeTarget)) {
+                    return { outcome: 'rejected', blocks: [], records, containsRule };
+                }
+                if (allowed.size === 0)
+                    return { outcome: 'rejected', blocks: [], records, containsRule };
+            }
+        }
+        const now = Date.now();
+        const createdBy = sessionId ?? 'panel';
+        const written: MemoryBlock[] = [];
+        const write = (block: Omit<MemoryBlock, 'id' | 'createdAt' | 'createdBy' | 'level'>): void => {
+            const full: MemoryBlock = {
+                id: `blk-${now.toString(36)}-${written.length + 1}`,
+                level,
+                createdAt: now,
+                createdBy,
+                ...(input.reason !== undefined && input.reason.trim() !== '' ? { reason: input.reason.trim().slice(0, 500) } : {}),
+                ...block,
+            };
+            const key = level === 'session' ? sessionId! : workspace;
+            const list = this.blocks.add(level, key, full);
+            const stored = list.find((item) => item.scope === full.scope
+                && item.recordId === full.recordId
+                && item.prefix === full.prefix) ?? full;
+            written.push(stored);
+        };
+        if (scopeTarget !== undefined)
+            write({ scope: scopeTarget });
+        for (const record of records) {
+            if (record.kind === '' && record.id === idTarget) {
+                write({ prefix: record.id });
+                continue;
+            }
+            write({
+                recordId: record.id,
+                ...(record.kind !== '' ? { recordKind: record.kind } : {}),
+            });
+        }
+        this.markCapabilityChange('blocks:add');
+        return { outcome: 'blocked', blocks: written, records, containsRule };
+    }
+    private scopeHasRule(scope: string): boolean {
+        try {
+            const store = this.store.peek(this.canonicalScope(scope));
+            if (store === undefined)
+                return false;
+            for (const record of store.records.values()) {
+                if (record.kind === 'rule')
+                    return true;
+            }
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        return false;
+    }
+    private scopeBlockSummary(scope: string): string {
+        const meta = this.meta.get(scope);
+        const description = typeof meta?.description === 'string' && meta.description.trim() !== ''
+            ? meta.description.trim()
+            : defaultScopeDescription(scope);
+        let count = 0;
+        let rules = 0;
+        try {
+            const store = this.store.peek(this.canonicalScope(scope));
+            if (store !== undefined) {
+                for (const record of store.records.values()) {
+                    count += 1;
+                    if (record.kind === 'rule')
+                        rules += 1;
+                }
+            }
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        const parts = [`作用域 ${scope}`];
+        if (description !== '')
+            parts.push(description);
+        if (count > 0)
+            parts.push(`共 ${count} 条记忆${rules > 0 ? `（含 ${rules} 条规则）` : ''}`);
+        parts.push('屏蔽后本会话检索 / 注入 / 目录都不再包含它，随时可以解除。');
+        return parts.join('｜');
+    }
+    private blockRecordSummary(id: string): string {
+        for (const record of this.getByIds([id])) {
+            const content = record.content.length > 240 ? `${record.content.slice(0, 240)}…` : record.content;
+            return `${record.id.slice(0, 8)}｜${record.kind}｜${record.scope}｜${content}`;
+        }
+        return `${id}（暂时读不到正文；屏蔽会在它出现后生效）`;
+    }
+    async requestScopeGrants(agent: unknown, input: {
+        requests: ReadonlyArray<{
+            scope: string;
+            permissions: readonly GrantPermission[];
+        }>;
+        reason?: string;
+        description?: string;
+        signal?: AbortSignal;
+    }): Promise<ScopeGrantRequestResult> {
+        const sessionId = this.rawSessionIdOf(agent);
+        const results: ScopeGrantRequestItemResult[] = [];
+        const describe = (request: {
+            permissions: readonly GrantPermission[];
+        }): GrantPermission[] => [...new Set(request.permissions.filter((item): item is GrantPermission => item === 'read' || item === 'write'))];
+        if (sessionId === undefined) {
+            for (const request of input.requests) {
+                const scope = this.canonicalScope(request.scope);
+                for (const permission of describe(request))
+                    results.push({ scope, permission, status: 'unavailable' });
+            }
+            return { results, outcome: 'unavailable', grants: [] };
+        }
+        const pending: Array<{
+            id: string;
+            scope: MemoryScope;
+            permission: GrantPermission;
+        }> = [];
+        const seen = new Set<string>();
+        for (const request of input.requests) {
+            const scope = this.canonicalScope(request.scope);
+            for (const permission of describe(request)) {
+                const key = `${scope}\0${permission}`;
+                if (seen.has(key))
+                    continue;
+                seen.add(key);
+                const decision = this.authorize(agent, { scope, action: permission === 'read' ? 'read' : 'write' });
+                if (decision.allowed) {
+                    results.push({
+                        scope,
+                        permission,
+                        status: decision.source === 'grant' ? 'already-granted' : 'already-allowed',
+                    });
+                    continue;
+                }
+                if (!decision.requestable) {
+                    results.push({ scope, permission, status: 'not-requestable', ...(decision.reason !== undefined ? { reason: decision.reason } : {}) });
+                    continue;
+                }
+                pending.push({ id: `grant:${scope}:${permission}`, scope, permission });
+            }
+        }
+        if (pending.length === 0)
+            return { results, grants: [] };
+        const reason = typeof input.reason === 'string' ? input.reason.replace(/\s+/g, ' ').trim().slice(0, 500) : '';
+        const answer = await this.requestOutOfScope(agent, {
+            tool: 'memory_scopes',
+            action: 'read',
+            query: reason === '' ? [...new Set(pending.map((item) => item.scope))].join(' ') : reason,
+            ...(input.description !== undefined ? { description: input.description } : {}),
+            mode: 'grant',
+            items: pending.map((item) => ({
+                id: item.id,
+                scope: item.scope,
+                kind: 'grant',
+                content: item.permission === 'read' ? '只读访问' : '写入 / 删除',
+                tags: [],
+                importance: 0,
+                updatedAt: Date.now(),
+                reason: 'scope' as const,
+                grantPermission: item.permission,
+            })),
+            ...(input.signal !== undefined ? { signal: input.signal } : {}),
+        });
+        if (answer.outcome !== 'allowed-once') {
+            const status: ScopeGrantRequestStatus = answer.outcome === 'timeout' ? 'timeout' : answer.outcome === 'unavailable' ? 'approval-unavailable' : 'denied';
+            for (const item of pending) {
+                results.push({ scope: item.scope, permission: item.permission, status });
+            }
+            return { results, outcome: answer.outcome, grants: [] };
+        }
+        const approved = answer.allowedIds === undefined
+            ? new Set(pending.map((item) => item.id))
+            : new Set(answer.allowedIds);
+        const granted: ScopeGrant[] = [];
+        for (const item of pending) {
+            if (!approved.has(item.id)) {
+                results.push({ scope: item.scope, permission: item.permission, status: 'denied' });
+                continue;
+            }
+            const meta = this.meta.get(item.scope);
+            const grant = this.grants.add(sessionId, {
+                scope: item.scope,
+                permissions: [item.permission],
+                grantedBy: 'user',
+                ...(meta !== undefined ? { scopeGeneration: meta.generation } : {}),
+            });
+            granted.push(grant);
+            this.recordPermissionNotice(sessionId, {
+                event: 'granted',
+                scope: item.scope,
+                permissions: [item.permission],
+                by: 'agent',
+            });
+            this.approvalAudit.append({
+                at: Date.now(),
+                event: 'granted',
+                id: grant.id,
+                sessionId,
+                tool: 'memory_scopes',
+                action: 'grant',
+                mode: 'grant',
+                scopes: [item.scope],
+                permissions: [item.permission],
+                outcome: 'granted',
+            });
+            results.push({ scope: item.scope, permission: item.permission, status: 'granted' });
+        }
+        return { results, outcome: 'allowed-once', grants: granted };
+    }
+    grantList(agent: unknown): ScopeGrant[] {
+        return this.validGrants(agent);
+    }
+    sessionGrants(sessionId: string): ScopeGrant[] {
+        if (typeof sessionId !== 'string' || sessionId.trim() === '')
+            return [];
+        const agentLike = { session: { header: { id: sessionId.trim() } } };
+        try {
+            return this.validGrants(agentLike);
+        }
+        catch {
+            return [];
+        }
+    }
+    takePermissionNotice(agent: unknown): PermissionNoticeView | undefined {
+        let id = this.rawSessionIdOf(agent) ?? '';
+        const seen = new Set<string>();
+        while (id !== '' && !seen.has(id)) {
+            seen.add(id);
+            const found = this.permissionNotices.get(id);
+            if (found !== undefined) {
+                this.permissionNotices.delete(id);
+                let grants: ScopeGrant[] = [];
+                try {
+                    grants = this.validGrants(agent);
+                }
+                catch {
+                    grants = [];
+                }
+                return { changes: [...found.changes], grants };
+            }
+            let parent: string | undefined;
+            try {
+                const session = this.sessionLookup?.(id) as {
+                    header?: {
+                        parentSession?: unknown;
+                    };
+                } | undefined;
+                parent = typeof session?.header?.parentSession === 'string' && session.header.parentSession !== ''
+                    ? session.header.parentSession
+                    : undefined;
+            }
+            catch {
+                parent = undefined;
+            }
+            id = parent ?? '';
+        }
+        return undefined;
+    }
+    private recordPermissionNotice(sessionId: string, change: PermissionNoticeChange): void {
+        if (typeof sessionId !== 'string' || sessionId === '')
+            return;
+        const existing = this.permissionNotices.get(sessionId);
+        if (existing === undefined) {
+            this.permissionNotices.set(sessionId, { at: Date.now(), changes: [change] });
+            return;
+        }
+        existing.changes.push(change);
+        existing.at = Date.now();
+    }
+    revokeGrant(sessionId: string, id: string): boolean {
+        if (typeof sessionId !== 'string' || sessionId === '')
+            return false;
+        const before = this.grants.list(sessionId).find((grant) => grant.id === id);
+        if (before === undefined)
+            return false;
+        const ok = this.grants.revoke(sessionId, id);
+        if (ok) {
+            this.approvalAudit.append({
+                at: Date.now(),
+                event: 'revoked',
+                id,
+                sessionId,
+                tool: 'memory_scopes',
+                action: 'revoke',
+                mode: 'grant',
+                scopes: [before.scope],
+                permissions: before.permissions,
+                outcome: 'revoked',
+            });
+            this.recordPermissionNotice(sessionId, {
+                event: 'revoked',
+                scope: before.scope,
+                permissions: [...before.permissions],
+                by: 'user',
+            });
+        }
+        return ok;
+    }
+    approvalAuditList(limit = 200): ApprovalAuditEvent[] {
+        return this.approvalAudit.list(limit);
+    }
+    resolveReadScopes(agent: unknown): MemoryScope[] {
+        const explicit = this.visibleScopes(agent);
+        if (explicit !== undefined)
+            return explicit;
+        return this.defaultReadScopes(agent);
+    }
+    private assertOperable(agent: unknown, scope: MemoryScope): void {
+        const decision = this.authorize(agent, { scope, action: 'write' });
+        if (decision.allowed)
+            return;
+        switch (decision.reason) {
+            case 'SCOPE_ARCHIVED':
+                throw memoryError('SCOPE_ARCHIVED', `作用域 ${scope} 已归档：作用域与记忆被冻结，恢复后即可继续读写。会话作用域恢复会话即复原；项目作用域在面板里解除归档即复原。`);
+            case 'WRITE_DISABLED':
+                throw memoryError('SCOPE_READ_ONLY', `作用域 ${scope} 在本会话记忆范围里被标记为「不可写」（可读/可写按钮），本次写入/删除没有执行。如需写入，请让用户打开该作用域的「可写」状态。`);
+            case 'SCOPE_DISABLED':
+                throw memoryError('SCOPE_DISABLED', `作用域 ${scope} 已被配置关闭，本次写入/删除没有执行。`);
+            case 'ABSOLUTE_ISOLATION':
+                throw memoryError('SCOPE_NOT_WRITABLE', `作用域 ${scope} 不在本会话可见范围内（限制等级：绝对限制），本次写入/删除没有执行。如需写入，请让用户调整「记忆范围」后重试。`);
+            default:
+                throw memoryError('VISIBILITY_APPROVAL_REQUIRED', `作用域 ${scope} 不在本会话的可操作范围内,需要用户审批`);
+        }
+    }
+    private arbiterNeighbors(scope: MemoryScope): ArbiterNeighbor[] {
+        const store = this.store.peek(scope);
+        if (store === undefined)
+            return [];
+        const now = Date.now();
+        const neighbors: ArbiterNeighbor[] = [];
+        for (const record of store.records.values()) {
+            if (!isRecordVisible(record, { now }))
+                continue;
+            if (isHierarchySummary(record))
+                continue;
+            neighbors.push({
+                id: record.id,
+                content: record.content,
+                kind: record.kind,
+                importance: record.importance,
+            });
+        }
+        return neighbors;
+    }
+    async save(input: MemorySaveInput): Promise<MemoryRecord> {
+        const saveAgent = (input as MemorySaveInput & {
+            agent?: unknown;
+        }).agent;
+        const requestedScope = input.scope ?? this.resolveWriteScope(saveAgent);
+        const scope = this.canonicalScope(requestedScope);
+        this.assertScopeAllowed(scope);
+        if (saveAgent !== undefined && (input as {
+            visibilityApproved?: unknown;
+        }).visibilityApproved !== true) {
+            this.assertOperable(saveAgent, scope);
+        }
+        const requestedName = (input as MemorySaveInput & {
+            name?: unknown;
+        }).name;
+        if (requestedName !== undefined && requestedName !== null && String(requestedName).trim() !== '') {
+            if (!scope.startsWith('project:')) {
+                throw memoryError('SCOPE_NAME_UNSUPPORTED', '只有项目作用域支持重命名(需要 path 或 project:<路径>)');
+            }
+            this.names.claim(scope, String(requestedName));
+        }
+        this.assertCustomScopeBudget(scope);
+        if (saveAgent !== undefined && this.isScopeBlocked(saveAgent, scope)) {
+            throw memoryError('SCOPE_BLOCKED', `作用域 ${scope} 当前被屏蔽（检索与注入里看不到它），本次写入没有执行。如确需写入，请先解除屏蔽（面板「记录 → 作用域」里可以一键解除）。`);
+        }
+        let content = input.content?.trim();
+        if (!content)
+            throw memoryError('CONTENT_EMPTY', 'content must be a non-empty string');
+        if (content.length > this.cfg.maxRecordChars) {
+            throw memoryError('CONTENT_TOO_LONG', `content exceeds ${this.cfg.maxRecordChars} chars`);
+        }
+        if (input.supersedes) {
+            this.discoverScopes();
+            if (!this.findById(input.supersedes)) {
+                throw memoryError('SUPERSEDES_UNKNOWN', `supersedes target ${input.supersedes} not found in any scope`);
+            }
+        }
+        const timing = input as MemorySaveInput & {
+            ttlMs?: unknown;
+            expiresAt?: unknown;
+        };
+        const explicitExpiresAt = typeof timing.expiresAt === 'number' && Number.isFinite(timing.expiresAt)
+            ? timing.expiresAt
+            : undefined;
+        const explicitTtl = typeof timing.ttlMs === 'number' && Number.isFinite(timing.ttlMs) && timing.ttlMs > 0
+            ? timing.ttlMs
+            : undefined;
+        const stateTtl = input.kind === 'state' ? this.injectSettings().state.ttlMs : undefined;
+        const expiresAt = explicitExpiresAt
+            ?? (explicitTtl !== undefined ? Date.now() + explicitTtl
+                : stateTtl !== undefined ? Date.now() + stateTtl : undefined);
+        let saveInput = expiresAt !== undefined ? { ...input, expiredAt: expiresAt } : input;
+        const scanField = (text: string, field: string): string => {
+            if (!this.cfg.secrets.enabled)
+                return text;
+            const findings = scanSecrets(text);
+            if (findings.length === 0)
+                return text;
+            const kinds = [...new Set(findings.map((f) => f.kind))].join(', ');
+            if (this.cfg.secrets.mode === 'refuse') {
+                throw memoryError('SECRET_DETECTED', `${field} matches credential denylist: ${kinds}`);
+            }
+            return redactSecrets(text);
+        };
+        content = scanField(content, 'content');
+        const safeTags = Array.isArray(input.tags) ? input.tags.map((tag) => scanField(String(tag), 'tags')) : undefined;
+        const initInput = input as MemorySaveInput & {
+            scopeDescription?: unknown;
+            scopeRule?: unknown;
+        };
+        const description = scanField(normalizeScopeDescription(initInput.scopeDescription), 'scopeDescription');
+        const ruleText = typeof initInput.scopeRule === 'string' ? scanField(initInput.scopeRule.trim(), 'scopeRule') : '';
+        const metaBefore = this.meta.get(scope);
+        const newCustom = isCustomScope(scope) && this.store.peek(scope) === undefined && metaBefore === undefined;
+        const pendingInit = metaBefore?.status === 'pending';
+        const effectiveDescription = description !== '' ? description : (metaBefore?.description ?? '');
+        const agentWrite = saveAgent !== undefined;
+        const piiKinds = this.cfg.security.encryptPii
+            ? (scanMemoryContent(content, { source: { origin: agentWrite ? 'agent' : 'user' } }).pii ?? [])
+            : [];
+        const tagsWithPii = piiKinds.length > 0
+            ? [...new Set([...(safeTags ?? (Array.isArray(input.tags) ? input.tags.map(String) : [])), 'pii'])]
+            : safeTags;
+        if ((newCustom || pendingInit) && agentWrite && effectiveDescription === '') {
+            throw memoryError('SCOPE_DESCRIPTION_REQUIRED', `新建自定义作用域 ${scope} 必须提供 scopeDescription（一句话说明这个作用域用来做什么）。`);
+        }
+        if (effectiveDescription.length > MAX_SCOPE_DESCRIPTION_CHARS) {
+            throw memoryError('SCOPE_DESCRIPTION_TOO_LONG', `作用域用途最多 ${MAX_SCOPE_DESCRIPTION_CHARS} 字`);
+        }
+        if (ruleText !== '' && ruleText.length > this.cfg.maxRecordChars) {
+            throw memoryError('SCOPE_RULE_TOO_LONG', `scopeRule 超过 ${this.cfg.maxRecordChars} 字`);
+        }
+        const createdBy = agentWrite ? (this.rawSessionIdOf(saveAgent) ?? 'agent') : 'user';
+        const carryInitial = (input as MemorySaveInput & {
+            initial?: unknown;
+        }).initial === true;
+        const initialized = (newCustom || pendingInit) && effectiveDescription !== '';
+        if (initialized) {
+            this.meta.put(scope, { description: effectiveDescription, createdBy, status: 'pending' });
+        }
+        else if (description !== '' && (metaBefore === undefined || description !== metaBefore.description)) {
+            this.meta.put(scope, { description, createdBy: metaBefore?.createdBy ?? createdBy, status: 'ready' });
+        }
+        const hookSettings = this.hookSettings();
+        const draft = {
+            scope,
+            kind: String(input.kind ?? 'note'),
+            content,
+            tags: tagsWithPii ?? (Array.isArray(input.tags) ? input.tags.map(String) : []),
+            importance: typeof input.importance === 'number' ? input.importance : 0.8,
+        };
+        if (hookSettings.enabled) {
+            const outcomes = this.runHooks('before-save', {
+                memory: {
+                    ...draft,
+                    ...(input.supersedes !== undefined ? { supersedes: input.supersedes } : {}),
+                    ...(input.expiredAt !== undefined ? { expiresAt: input.expiredAt } : {}),
+                },
+                ...(typeof (input as {
+                    hookTool?: unknown;
+                }).hookTool === 'string'
+                    ? { tool: (input as {
+                            hookTool?: string;
+                        }).hookTool as string }
+                    : {}),
+                ...(saveAgent !== undefined && this.rawSessionIdOf(saveAgent) !== undefined
+                    ? { sessionId: this.rawSessionIdOf(saveAgent) as string }
+                    : {}),
+            });
+            const veto = outcomes.find((outcome) => outcome.error === undefined && !outcome.ok);
+            if (veto !== undefined) {
+                const why = veto.message !== undefined && veto.message !== '' ? veto.message : '内容不符合规则记忆的要求';
+                const ruleId = veto.hook.ruleId;
+                const ruleLine = ruleId !== undefined && ruleId !== ''
+                    ? `\n关联规则记忆：${ruleId}（用 memory_get("${ruleId.slice(0, 8)}") 取全文，按规则改好后重试）。`
+                    : '';
+                throw memoryError('HOOK_REJECTED', `记忆未保存：钩子「${veto.hook.name}」判定不符合要求 —— ${why}${ruleLine}\n`
+                    + '按提示改好 content 后重新调用 memory_save（这不是权限问题，不需要审批）。');
+            }
+        }
+        const reflectionRaw = (input as MemorySaveInput & {
+            reflection?: unknown;
+        }).reflection;
+        if (reflectionRaw !== undefined) {
+            saveInput = { ...saveInput, reflection: parseReflectionField(reflectionRaw) };
+        }
+        if ((saveInput.reflection as {
+            status?: unknown;
+        } | undefined)?.status === 'candidate')
+            saveInput = { ...saveInput, candidate: true };
+        const profileRaw = (input as MemorySaveInput & {
+            profile?: unknown;
+        }).profile;
+        if (profileRaw !== undefined) {
+            saveInput = { ...saveInput, profile: parseProfileField(profileRaw) };
+        }
+        if (this.cfg.cognitive.arbiterEnabled && !isHierarchySummary(saveInput)) {
+            try {
+                const decision = decideWrite({
+                    content,
+                    kind: String(input.kind ?? 'note'),
+                    neighbors: this.arbiterNeighbors(scope),
+                    ...(input.supersedes !== undefined ? { supersedes: input.supersedes } : {}),
+                    noopThreshold: this.cfg.cognitive.arbiterNoopThreshold,
+                    updateThreshold: this.cfg.cognitive.arbiterUpdateThreshold,
+                    noveltyFloor: this.cfg.cognitive.arbiterNoveltyFloor,
+                    sameKindOnly: this.cfg.cognitive.arbiterSameKindOnly,
+                    maxCandidates: this.cfg.cognitive.arbiterMaxCandidates,
+                });
+                if (!this.cfg.cognitive.arbiterShadow) {
+                    if (decision.action === 'NOOP' && decision.targetId !== undefined) {
+                        const existing = this.findById(decision.targetId);
+                        if (existing !== undefined) {
+                            if (Array.isArray(input.tags) && input.tags.length > 0) {
+                                const target = this.store.scope(existing.scope).records.get(existing.id);
+                                if (target !== undefined) {
+                                    target.tags = [...new Set([...(Array.isArray(target.tags) ? target.tags.map(String) : []), ...input.tags.map(String)])];
+                                    this.store.scheduleFlush();
+                                }
+                            }
+                            this.events.saved({ scope: existing.scope, id: existing.id, kind: existing.kind, chars: existing.content.length, deduped: true });
+                            return existing;
+                        }
+                    }
+                    if (decision.action === 'UPDATE' && decision.targetId !== undefined && saveInput.supersedes === undefined) {
+                        saveInput = { ...saveInput, supersedes: decision.targetId };
+                    }
+                }
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        }
+        let crossScopeDuplicateOf: string | undefined;
+        if (input.supersedes === undefined) {
+            const crossHits = this.store
+                .findByContent(content, { kind: String(input.kind ?? 'note'), excludeScope: scope })
+                .filter((hit) => isRecordVisible(hit.record, { now: Date.now() }));
+            if (crossHits.length > 0) {
+                const globalHit = crossHits.find((hit) => hit.scope === 'global');
+                if (globalHit !== undefined && scope !== 'global' && !scope.startsWith('session:')) {
+                    this.events.saved({
+                        scope: globalHit.record.scope,
+                        id: globalHit.record.id,
+                        kind: globalHit.record.kind,
+                        chars: globalHit.record.content.length,
+                        deduped: true,
+                        crossScope: true,
+                    });
+                    return globalHit.record;
+                }
+                crossScopeDuplicateOf = crossHits[0]!.record.id;
+            }
+        }
+        if (crossScopeDuplicateOf !== undefined) {
+            saveInput = { ...saveInput, duplicateOf: crossScopeDuplicateOf };
+        }
+        const rawAttachments = (input as MemorySaveInput & {
+            attachments?: unknown;
+        }).attachments;
+        const attachments = rawAttachments !== undefined ? this.persistAttachments(rawAttachments) : undefined;
+        let record: MemoryRecord;
+        let deduped = false;
+        try {
+            const saved = this.store.save({
+                ...saveInput,
+                scope,
+                content,
+                ...(tagsWithPii !== undefined ? { tags: tagsWithPii } : {}),
+                ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
+                ...initialStrength(content, String(input.kind ?? 'fact')),
+                ...explicitStrengthFields(saveInput),
+                ...(initialized || carryInitial ? { initial: true } : {}),
+            }, { importance: input.source?.origin === 'auto' ? 0.4 : 0.8, source: { origin: 'explicit' } });
+            record = saved.record;
+            deduped = saved.deduped;
+            if (typeof (input as {
+                episodeId?: unknown;
+            }).episodeId === 'string' || typeof (input as {
+                eventAt?: unknown;
+            }).eventAt === 'number' || Array.isArray((input as {
+                causes?: unknown;
+            }).causes) || typeof (input as {
+                validFrom?: unknown;
+            }).validFrom === 'number' || typeof (input as {
+                validUntil?: unknown;
+            }).validUntil === 'number')
+                this.structuredGraphSeen = true;
+            Object.defineProperty(record, 'deduped', { value: saved.deduped, enumerable: false, configurable: true });
+            this.ledger.append('save', record.id, record.scope);
+            if (initialized && ruleText !== '') {
+                const ruleSaved = this.store.save({ ...saveInput, scope, kind: 'rule', content: ruleText, tags: ['scope-init'], initial: true }, { importance: 0.8, source: { origin: 'explicit' } });
+                await this.embedRecord(ruleSaved.record).catch(() => { });
+            }
+            if (initialized) {
+                this.meta.put(scope, { description: effectiveDescription, createdBy: metaBefore?.createdBy ?? createdBy, status: 'ready' });
+            }
+            try {
+                const guard = scanMemoryContent(content, { source: { origin: agentWrite ? 'agent' : 'user' } });
+                if (guard.quarantined) {
+                    quarantineRecord(this.store, record.id, guard.reasons);
+                    this.store.scheduleFlush();
+                }
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        }
+        catch (error) {
+            throw error;
+        }
+        this.events.saved({ scope, id: record.id, kind: record.kind, chars: record.content.length, deduped, ...(crossScopeDuplicateOf !== undefined ? { crossScope: true } : {}) });
+        await this.embedRecord(record).catch(() => { });
+        this.store.scheduleFlush();
+        if (hookSettings.enabled) {
+            try {
+                this.runHooks('after-save', {
+                    memory: {
+                        id: record.id,
+                        scope: record.scope,
+                        kind: record.kind,
+                        content: record.content,
+                        tags: Array.isArray(record.tags) ? record.tags.map(String) : [],
+                        importance: record.importance,
+                        ...(record.triggers !== undefined ? { triggers: record.triggers } : {}),
+                        createdAt: record.createdAt,
+                        updatedAt: record.updatedAt,
+                        ...(record.expiredAt !== undefined ? { expiresAt: record.expiredAt } : {}),
+                        ...(record.supersedes !== undefined ? { supersedes: record.supersedes } : {}),
+                        ...(record.initial === true ? { initial: true } : {}),
+                    },
+                });
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        }
+        return record;
+    }
+    private async embedRecord(record: MemoryRecord): Promise<void> {
+        if (!this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return;
+        const s = this.store.scope(record.scope);
+        const text = `${this.cfg.vector.documentPrefix ?? ''}${record.content}`;
+        const generation = this.vectorIdentityGeneration;
+        const cached = this.embedCache?.getDocument(text) ?? null;
+        if (cached !== null) {
+            s.appendVector(record.id, cached);
+            this.syncAnnIndex(record.scope, record.id, cached);
+            this.applyCognition(record, cached);
+            return;
+        }
+        const vec = await this.docEmbedQueue.add(text, this.cfg.vector.writeTimeoutMs).catch(() => null);
+        if (generation !== this.vectorIdentityGeneration) {
+            s.embedPending.add(record.id);
+            return;
+        }
+        if (vec) {
+            const normalized = normalizeInPlace(vec);
+            s.appendVector(record.id, normalized);
+            this.syncAnnIndex(record.scope, record.id, normalized);
+            this.embedCache?.putDocument(text, normalized);
+            this.applyCognition(record, normalized);
+        }
+        else {
+            s.embedPending.add(record.id);
+        }
+    }
+    private applyCognition(record: MemoryRecord, vec: Float32Array, retried = false): void {
+        try {
+            if (isHierarchySummary(record))
+                return;
+            const visibilityNow = Date.now();
+            const conflictVisible = (candidate: MemoryRecord): boolean => recordInvisibility(candidate, {
+                includeDormant: true,
+                includeQuarantined: true,
+                includeCandidates: true,
+                now: visibilityNow,
+            }) === undefined;
+            if (!conflictVisible(record))
+                return;
+            const hits = this.store.findSimilar(vec, {
+                scope: record.scope,
+                minScore: this.cfg.cognitive.conflictMinSimilarity,
+                excludeIds: [record.id],
+                limit: 10,
+            }).filter((hit) => !isHierarchySummary(hit.record) && conflictVisible(hit.record)).slice(0, 3);
+            if (hits.length === 0) {
+                if (!retried && !isTombstonedRecord(record)) {
+                    const timer = setTimeout(() => this.applyCognition(record, vec, true), 300);
+                    if (typeof timer.unref === 'function')
+                        timer.unref();
+                }
+                return;
+            }
+            const similar = hits.find((hit) => hit.similarity >= this.cfg.cognitive.mergeThreshold);
+            const mergeSafe = similar !== undefined && !hasCriticalDetailConflict(record.content, similar.record.content);
+            if (this.cfg.cognitive.mergeEnabled && mergeSafe && similar !== undefined) {
+                const plan = planNearDuplicateMerge(record, similar.record, similar.similarity, {
+                    threshold: this.cfg.cognitive.mergeThreshold,
+                });
+                if (plan?.record !== undefined) {
+                    this.store.scope(record.scope).insert(plan.record);
+                    this.store.scheduleFlush();
+                    return;
+                }
+            }
+            if (this.cfg.cognitive.conflictEnabled) {
+                let fallback: {
+                    record: MemoryRecord;
+                    signals: AlignedDetailConflict;
+                    similarity: number;
+                } | undefined;
+                let detailConflict: {
+                    record: MemoryRecord;
+                    signals: AlignedDetailConflict;
+                    similarity: number;
+                } | undefined;
+                for (const hit of hits) {
+                    const signals = alignedDetailConflict(record.content, hit.record.content);
+                    if (!signals.conflicted)
+                        continue;
+                    if (signals.numeric || signals.path) {
+                        detailConflict = { record: hit.record, signals, similarity: hit.similarity };
+                        break;
+                    }
+                    fallback ??= { record: hit.record, signals, similarity: hit.similarity };
+                }
+                detailConflict ??= fallback;
+                if (detailConflict !== undefined) {
+                    const contradiction = assessContradiction(record.content, detailConflict.record.content, {
+                        similarity: detailConflict.similarity,
+                    });
+                    const decisive = detailConflict.signals.numeric || detailConflict.signals.path;
+                    const autoAdjudicate = this.injectSettings().autoAdjudicate;
+                    let ruleDecision: ConflictDecision | undefined;
+                    if (decisive || autoAdjudicate.conflicts) {
+                        try {
+                            const resolveOptions = this.conflictResolveOptions();
+                            const decision = resolveConflict({
+                                newer: record,
+                                older: detailConflict.record,
+                                evidence: {
+                                    similarity: detailConflict.similarity,
+                                    contradiction: contradiction.confidence,
+                                    supportNewer: Math.max(0, (Array.isArray(record.consolidatedFrom) ? record.consolidatedFrom.length : 1) - 1),
+                                    supportOlder: Math.max(0, (Array.isArray(detailConflict.record.consolidatedFrom) ? detailConflict.record.consolidatedFrom.length : 1) - 1),
+                                },
+                                options: resolveOptions,
+                            });
+                            ruleDecision = decision;
+                            if (decision.action === 'invalidate-old' || decision.action === 'merge') {
+                                const confident = decision.confidence >= autoAdjudicate.minConfidence;
+                                if (decisive || !autoAdjudicate.conflicts || confident) {
+                                    const applied = applyConflictResolution(this.store, decision);
+                                    if (applied.applied) {
+                                        this.store.scheduleFlush();
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+                        if (autoAdjudicate.conflicts) {
+                            clearConflict(record);
+                            this.store.scheduleFlush();
+                            if (autoAdjudicate.llmArbitration && this.llmInvoke !== null && ruleDecision !== undefined
+                                && (ruleDecision.action === 'keep-both' || ruleDecision.confidence < autoAdjudicate.minConfidence))
+                                void this.arbitrateConflictWithLlm(record, detailConflict.record, ruleDecision);
+                            return;
+                        }
+                    }
+                    applyConflictMarker(this.store, record.id, {
+                        conflicted: true,
+                        findings: [{ id: detailConflict.record.id, similarity: detailConflict.similarity }],
+                        marker: {
+                            conflictWith: [detailConflict.record.id],
+                            conflictConfidence: Math.max(detailConflict.similarity, contradiction.confidence),
+                        },
+                        severity: contradiction.level,
+                    });
+                    this.store.scheduleFlush();
+                }
+            }
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+    }
+    async backfillEmbeddings(): Promise<number> {
+        if (!this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return 0;
+        if (!this.embed.isHealthy)
+            return 0;
+        let done = 0;
+        const generation = this.vectorIdentityGeneration;
+        for (const s of this.store.allScopes()) {
+            if (s.embedPending.size === 0)
+                continue;
+            const texts: string[] = [];
+            const valid: string[] = [];
+            let chars = 0;
+            for (const id of s.embedPending) {
+                if (valid.length >= this.cfg.vector.backfillBatchSize)
+                    break;
+                const t = s.records.get(id)?.content;
+                if (!t)
+                    continue;
+                if (valid.length > 0 && chars + t.length > this.cfg.vector.backfillMaxChars)
+                    break;
+                texts.push(`${this.cfg.vector.documentPrefix ?? ''}${t}`);
+                valid.push(id);
+                chars += t.length;
+            }
+            if (texts.length === 0)
+                continue;
+            const vecs: Array<Float32Array | null> | null = await this.withDocEmbedSlot(() => (this.embed.embedBatch !== undefined
+                ? this.embed.embedBatch(texts, undefined, { timeoutMs: this.cfg.vector.backfillTimeoutMs })
+                : this.embed.embed(texts, undefined, { timeoutMs: this.cfg.vector.backfillTimeoutMs }))).catch(() => null);
+            if (vecs === null)
+                return done;
+            if (generation !== this.vectorIdentityGeneration)
+                return done;
+            for (let i = 0; i < valid.length; i++) {
+                const vector = vecs[i];
+                if (s.records.has(valid[i]!) && vector) {
+                    const normalized = normalizeInPlace(vector);
+                    s.appendVector(valid[i]!, normalized);
+                    this.syncAnnIndex(s.scope, valid[i]!, normalized);
+                    this.embedCache?.putDocument(texts[i]!, normalized);
+                    s.embedPending.delete(valid[i]!);
+                    done++;
+                }
+            }
+        }
+        return done;
+    }
+    async reindexRecord(scope: MemoryScope, id: string): Promise<boolean> {
+        if (!this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return false;
+        const s = this.store.peek(scope);
+        const record = s?.records.get(id);
+        if (!s || !record)
+            return false;
+        s.vectors.delete(id);
+        s.vectorsDirty = true;
+        s.embedPending.add(id);
+        try {
+            await this.embedRecord(record);
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        if (!s.vectors.has(id))
+            return false;
+        s.embedPending.delete(id);
+        this.store.scheduleFlush();
+        return true;
+    }
+    reindexAll(): {
+        total: number;
+        queued: number;
+    } {
+        if (!this.cfg.vector.enabled || !this.cfg.vector.configured)
+            return { total: 0, queued: this.pendingEmbedCount };
+        this.discoverScopes();
+        let total = 0;
+        for (const s of this.store.allScopes()) {
+            for (const id of s.records.keys()) {
+                s.vectors.delete(id);
+                s.embedPending.add(id);
+                total += 1;
+            }
+            s.vectorsDirty = true;
+        }
+        this.store.scheduleFlush();
+        void this.backfillAll({ throttleMs: 50 }).catch(() => { });
+        return { total, queued: this.pendingEmbedCount };
+    }
+    async backfillAll(opts: {
+        signal?: AbortSignal;
+        throttleMs?: number;
+    } = {}): Promise<number> {
+        const throttle = opts.throttleMs ?? 50;
+        let done = 0;
+        while (!opts.signal?.aborted) {
+            const n = await this.backfillEmbeddings();
+            done += n;
+            if (n === 0)
+                break;
+            if (!this.embed.isHealthy)
+                break;
+            await new Promise((r) => setTimeout(r, throttle));
+        }
+        return done;
+    }
+    async search(query: MemoryQuery): Promise<MemoryHit[]> {
+        const hits = await this.searchCore(query);
+        const internal = query as MemoryQuery & {
+            rewrite?: boolean;
+            signal?: AbortSignal;
+        };
+        if (internal.rewrite === false)
+            return hits;
+        if (!this.cfg.llm.enabled || !(this.cfg.llm.queryRewrite ?? true) || this.llmInvoke === null)
+            return hits;
+        const floor = this.cfg.llm.queryRewriteFloor ?? 0.35;
+        if (hits.length > 0 && (hits[0]?.score ?? 0) >= floor)
+            return hits;
+        const text = typeof query.text === 'string' ? query.text.trim() : '';
+        if (text.length < 2)
+            return hits;
+        const variants = await this.rewriteQuery(text, internal.signal);
+        if (variants.length === 0)
+            return hits;
+        let merged = hits;
+        for (const variant of variants) {
+            try {
+                const extra = await this.searchCore({
+                    ...query,
+                    text: variant,
+                    touch: false,
+                    explain: false,
+                    diagnostics: undefined,
+                    rewrite: false,
+                } as MemoryQuery);
+                merged = this.mergeRewriteHits(merged, extra);
+            }
+            catch (error) { noteError('source/memory-local/src/index.ts:query-rewrite', error); }
+        }
+        return merged;
+    }
+    private async rewriteQuery(text: string, signal?: AbortSignal): Promise<string[]> {
+        const invoke = this.llmInvoke;
+        if (invoke === null)
+            return [];
+        if (!this.rewriteBudget.trySpend(80))
+            return [];
+        const timeout = AbortSignal.timeout(Math.max(800, this.cfg.llm.timeoutMs * 2));
+        const bounded = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+        const prompt = [
+            `原始查询：${text.slice(0, 300)}`,
+            '把它改写成 1~2 条更适合记忆检索的短查询：保留专有名词、数字、路径，补上可能的同义说法或关键词，每条不超过 40 字。',
+            '只输出 JSON：{"queries":["查询1","查询2"]}',
+        ].join('\n');
+        try {
+            const raw = await invoke({ system: '你是记忆检索查询改写器，只输出 JSON。', prompt, signal: bounded });
+            const start = raw.indexOf('{');
+            const end = raw.lastIndexOf('}');
+            if (start < 0 || end <= start)
+                return [];
+            const parsed = JSON.parse(raw.slice(start, end + 1)) as {
+                queries?: unknown;
+            };
+            const list = Array.isArray(parsed.queries) ? parsed.queries : [];
+            const seen = new Set<string>([text]);
+            const out: string[] = [];
+            for (const item of list) {
+                if (typeof item !== 'string')
+                    continue;
+                const value = item.trim().slice(0, 120);
+                if (value.length < 2 || seen.has(value))
+                    continue;
+                seen.add(value);
+                out.push(value);
+                if (out.length >= 2)
+                    break;
+            }
+            return out;
+        }
+        catch (error) {
+            const name = (error as { name?: string })?.name;
+            if (name !== 'AbortError' && name !== 'TimeoutError')
+                noteError('source/memory-local/src/index.ts:query-rewrite', error);
+            return [];
+        }
+    }
+    private mergeRewriteHits(original: MemoryHit[], extra: MemoryHit[]): MemoryHit[] {
+        if (extra.length === 0)
+            return original;
+        const byId = new Map<string, MemoryHit>();
+        const scores = new Map<string, number>();
+        for (const hit of original) {
+            byId.set(hit.record.id, hit);
+            scores.set(hit.record.id, hit.score);
+        }
+        for (const hit of extra) {
+            const id = hit.record.id;
+            if (scores.has(id)) {
+                scores.set(id, Math.min(1, Math.max(scores.get(id) ?? 0, hit.score * 0.95) + 0.05));
+                continue;
+            }
+            byId.set(id, hit);
+            scores.set(id, hit.score * 0.95);
+        }
+        return [...byId.values()]
+            .map((hit) => ({ ...hit, score: Math.round((scores.get(hit.record.id) ?? hit.score) * 10000) / 10000 }))
+            .sort((a, b) => b.score - a.score || a.record.id.localeCompare(b.record.id));
+    }
+    private async searchCore(query: MemoryQuery): Promise<MemoryHit[]> {
+        const queryScopes = (query as MemoryQuery & {
+            scopes?: MemoryScope[];
+        }).scopes;
+        if (query.scope === undefined && queryScopes !== undefined && queryScopes.length === 0)
+            return [];
+        const topK = query.topK ?? this.cfg.topK;
+        const recallN = query.recallN ?? this.cfg.recallN;
+        const asOfRaw = (query as MemoryQuery & {
+            asOf?: unknown;
+        }).asOf;
+        const asOf = typeof asOfRaw === 'number' && Number.isFinite(asOfRaw) ? asOfRaw : undefined;
+        if (asOf !== undefined)
+            this.discoverScopes();
+        const now = asOf ?? Date.now();
+        const queryTokens = [...new Set(tokenize(query.text))];
+        const analysis = analyzeQuery(query.text);
+        const internal = query as MemoryQuery & {
+            touch?: boolean;
+            vector?: boolean;
+            includeSuperseded?: boolean;
+            includeExpired?: boolean;
+            includeDormant?: boolean;
+            includeTombstoned?: boolean;
+            kinds?: Record<string, readonly string[]>;
+            agent?: unknown;
+            sessionId?: string;
+            explain?: boolean;
+            diagnostics?: SearchDiagnostics;
+            rerank?: boolean;
+        };
+        const explainEnabled = internal.explain === true;
+        const searchDiagnostics = internal.diagnostics;
+        const searchStartedAt = performance.now();
+        let belowFloorDropped = 0;
+        const explicitSession = typeof internal.sessionId === 'string' && internal.sessionId !== '' ? internal.sessionId : undefined;
+        const workingSetSession = asOf === undefined ? (explicitSession ?? this.rawSessionIdOf(internal.agent)) : undefined;
+        const workingSetWeights = new Map<string, number>();
+        if (workingSetSession !== undefined) {
+            const state = this.workingSets.get(workingSetSession);
+            if (state !== undefined) {
+                for (const id of state.ids) {
+                    const activation = workingSetActivation(state.activatedAt?.[id] ?? state.updatedAt, now);
+                    workingSetWeights.set(id, 1 + WORKING_SET_PRIMING_BOOST * activation);
+                }
+            }
+        }
+        const primingOf = (id: string): number => workingSetWeights.get(id) ?? 1;
+        const queryIsGenericOnly = isGenericOnlyQuery(queryTokens);
+        let allowVector = !queryIsGenericOnly && internal.vector !== false && this.cfg.vector.enabled && this.cfg.vector.configured;
+        const includeSuperseded = internal.includeSuperseded === true;
+        const includeExpired = internal.includeExpired === true;
+        const includeDormant = internal.includeDormant === true || asOf !== undefined;
+        const includeTombstoned = internal.includeTombstoned === true || asOf !== undefined;
+        const shapingEnabled = internal.shaping !== false && !includeExpired;
+        const kindFilter = internal.kinds === undefined
+            ? undefined
+            : (scope: string, kind: string): boolean => {
+                const allowed = internal.kinds![this.canonicalScope(scope)];
+                return allowed === undefined || allowed.length === 0 || allowed.includes(kind);
+            };
+        const blockedFilter = this.blockFilter({
+            ...(internal.agent !== undefined ? { agent: internal.agent } : {}),
+            ...(internal.sessionId !== undefined ? { sessionId: internal.sessionId } : {}),
+            ...(queryScopes !== undefined ? { scopes: queryScopes } : query.scope !== undefined ? { scopes: [query.scope] } : {}),
+        });
+        const wanted: MemoryScope[] = (query.scope
+            ? [query.scope]
+            : (queryScopes ?? []).length > 0
+                ? queryScopes!
+                : [this.defaultProjectScope, 'global']).map((scope) => this.canonicalScope(scope));
+        const stores: {
+            store: ScopeStore;
+            scope: MemoryScope;
+            isGlobal: boolean;
+        }[] = [];
+        const seen = new Set<MemoryScope>();
+        const archivedScopes = this.archivedScopeKeys();
+        for (const scope of wanted) {
+            if (seen.has(scope))
+                continue;
+            seen.add(scope);
+            if (archivedScopes.has(scope))
+                continue;
+            const store = this.store.peek(scope);
+            if (!store)
+                continue;
+            stores.push({ store, scope, isGlobal: scope === 'global' });
+        }
+        const retired = new Set<string>(asOf === undefined ? this.supersededIds() : this.supersededIdsAt(asOf));
+        type Cand = {
+            record: MemoryRecord;
+            recallScore: number;
+            isGlobal: boolean;
+            vector?: Float32Array | null;
+            lexScore?: number;
+            lexRatio?: number;
+            vecScore?: number;
+            synthetic?: boolean;
+            graphExpanded?: boolean;
+        };
+        const candidates = new Map<string, Cand>();
+        for (const { store, isGlobal } of stores) {
+            const lexHits = store.lex.search(queryTokens, Math.max(recallN * 6, 200));
+            for (const lexHit of lexHits) {
+                const rec = store.records.get(lexHit.id);
+                if (rec === undefined)
+                    continue;
+                if (!includeExpired && rec.expiredAt && rec.expiredAt < now)
+                    continue;
+                if (!includeSuperseded && retired.has(rec.id))
+                    continue;
+                if (!isRecordVisible(rec, { includeDormant, includeTombstoned, includeExpired, now }))
+                    continue;
+                if (kindFilter !== undefined && !kindFilter(rec.scope, rec.kind))
+                    continue;
+                if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                    continue;
+                const lex = store.lex.lexicalRatio(rec.id, queryTokens);
+                if (lex <= 0)
+                    continue;
+                const floor = adaptiveScopeThreshold(query.text, rec.scope, {
+                    globalThreshold: this.cfg.globalThreshold,
+                    projectThreshold: this.cfg.projectThreshold,
+                });
+                if (!store.lex.hasContentHit(rec.id, queryTokens))
+                    continue;
+                const queryLength = Math.max(1, queryTokens.length);
+                const lengthScale = Math.min(1, Math.max(0.5, Math.sqrt(8 / queryLength)));
+                const effective = floor * lengthScale;
+                const boost = entityBoost(rec.content, analysis.entities);
+                if (lex < effective && boost === 1)
+                    continue;
+                const calibrated = calibrateScore(lex, rec.scope);
+                const boosted = calibrated * boost * intentBoost(rec.kind, analysis.kindsPreferred);
+                candidates.set(rec.id, { record: rec, recallScore: boosted, lexScore: calibrated, lexRatio: lex, isGlobal, vector: store.vectors.get(rec.id) ?? null });
+            }
+        }
+        const fastLexical = [...candidates.values()].filter((c) => typeof c.lexRatio === 'number');
+        const fastTop = fastLexical.reduce((best, c) => Math.max(best, c.lexRatio ?? 0), 0);
+        const dualProcessThreshold = this.cfg.dualProcess.enabled
+            ? this.effectiveDualProcessMinCoverage(now)
+            : this.cfg.dualProcess.minCoverage;
+        const dualFast = shapingEnabled && this.cfg.dualProcess.enabled
+            && asOf === undefined
+            && this.cfg.vector.enabled && this.cfg.vector.configured
+            && fastLexical.length >= this.cfg.dualProcess.minCandidates
+            && fastTop >= dualProcessThreshold;
+        if (dualFast)
+            allowVector = false;
+        const warmElapsed = this.embedServerWarmSince === null ? 0 : Date.now() - this.embedServerWarmSince;
+        const vectorWarming = this.cfg.vector.enabled && this.cfg.vector.configured && this.cfg.vector.spawnConfigured
+            && this.embedServer !== null && !this.embedServerReady && !this.embedServer.unavailable
+            && warmElapsed < WARMING_MAX_MS;
+        if (vectorWarming && !this.warmSkipLogged) {
+            this.warmSkipLogged = true;
+            console.warn('[dsh-memory-local] 嵌入模型加载中：本轮语义召回先跳过，就绪后自动恢复（避免启动期超时刷屏）');
+        }
+        const queryText = `${this.cfg.vector.queryPrefix ?? ''}${query.text}`;
+        const cachedQuery = allowVector && !vectorWarming ? (this.embedCache?.getQuery(queryText) ?? null) : null;
+        let qvec: Float32Array[] | null = cachedQuery !== null ? [cachedQuery] : null;
+        const embedQuerySerially = async (timeoutMs: number): Promise<Float32Array[] | null> => {
+            const next = this.queryEmbedChain.then(() => this.embed.embed([queryText], query.signal, { timeoutMs }).catch(() => null));
+            this.queryEmbedChain = next.then(() => undefined, () => undefined);
+            return next;
+        };
+        const firstQueryTimeout = warmElapsed < 30_000 ? Math.max(this.queryTimeoutMs, 4000) : this.queryTimeoutMs;
+        if (allowVector && !vectorWarming && qvec === null) {
+            qvec = await embedQuerySerially(firstQueryTimeout);
+        }
+        if (allowVector && !vectorWarming && qvec === null) {
+            const bumped = Math.min(8000, Math.max(1500, this.queryTimeoutMs * 4));
+            if (bumped > this.queryTimeoutMs) {
+                const startedAt = Date.now();
+                this.queryTimeoutMs = bumped;
+                this.embed.markUp();
+                qvec = await embedQuerySerially(bumped);
+                if (qvec !== null) {
+                    this.queryTimeoutMs = Math.min(8000, Math.max(bumped, (Date.now() - startedAt) * 3));
+                }
+            }
+        }
+        if (qvec?.[0] !== undefined && cachedQuery === null)
+            this.embedCache?.putQuery(queryText, qvec[0]);
+        if (qvec?.[0]) {
+            const vectorScores = new Map<string, number>();
+            let needAnnRefresh = false;
+            for (const { store } of stores) {
+                const ann = this.cfg.vector.ann.enabled ? this.annIndexes.get(store.scope) : undefined;
+                if (ann !== undefined && ann.size === store.vectors.size) {
+                    const hits = ann.index.search(qvec[0]!, Math.max(recallN * 2, topK), {
+                        threshold: this.cfg.vector.minScore,
+                        ...(this.cfg.vector.ann.efSearch !== undefined ? { efSearch: this.cfg.vector.ann.efSearch } : {}),
+                    });
+                    for (const hit of hits) {
+                        if (!store.records.has(hit.id))
+                            continue;
+                        vectorScores.set(hit.id, hit.score);
+                    }
+                    continue;
+                }
+                if (this.cfg.vector.ann.enabled)
+                    needAnnRefresh = true;
+                for (const [id, vec] of store.vectors) {
+                    if (!store.records.has(id))
+                        continue;
+                    const sim = cosine(qvec[0]!, vec);
+                    if (sim >= this.cfg.vector.minScore)
+                        vectorScores.set(id, sim);
+                }
+            }
+            if (needAnnRefresh)
+                void this.maintainAnnIndexes();
+            for (const [id, sim] of vectorScores) {
+                if (!includeSuperseded && retired.has(id))
+                    continue;
+                const existing = candidates.get(id);
+                if (existing) {
+                    existing.vecScore = Math.max(existing.vecScore ?? 0, sim);
+                    continue;
+                }
+                const rec = this.findById(id);
+                if (!rec)
+                    continue;
+                if (!includeExpired && rec.expiredAt !== undefined && rec.expiredAt < now)
+                    continue;
+                if (!isRecordVisible(rec, { includeDormant, includeTombstoned, includeExpired, now }))
+                    continue;
+                if (kindFilter !== undefined && !kindFilter(rec.scope, rec.kind))
+                    continue;
+                if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                    continue;
+                if (!(rec.scope === 'global' && sim < this.cfg.globalThreshold)) {
+                    const store = stores.find((s) => s.scope === rec.scope)?.store;
+                    candidates.set(id, { record: rec, recallScore: sim, vecScore: sim, isGlobal: rec.scope === 'global', vector: store?.vectors.get(id) ?? null });
+                }
+            }
+        }
+        if (this.cfg.expansion.enabled && qvec?.[0] !== undefined && candidates.size > 0) {
+            const topDocs = [...candidates.values()]
+                .filter((c) => c.vector !== null && c.vector !== undefined)
+                .sort((a, b) => (b.vecScore ?? 0) - (a.vecScore ?? 0))
+                .slice(0, 5)
+                .map((c) => c.vector!);
+            const expanded = expandQuery(qvec[0], topDocs, { alpha: 1, beta: this.cfg.expansion.beta });
+            if (expanded !== null) {
+                for (const { store } of stores) {
+                    for (const [id, vec] of store.vectors) {
+                        if (!store.records.has(id))
+                            continue;
+                        const record = store.records.get(id)!;
+                        if (!isRecordVisible(record, { includeDormant, includeTombstoned, includeExpired, now }))
+                            continue;
+                        const sim = cosine(expanded, vec);
+                        if (sim < this.cfg.vector.minScore)
+                            continue;
+                        const existing = candidates.get(id);
+                        if (existing)
+                            existing.vecScore = Math.max(existing.vecScore ?? 0, sim);
+                        else
+                            candidates.set(id, { record, recallScore: sim, vecScore: sim, isGlobal: record.scope === 'global', vector: vec });
+                    }
+                }
+            }
+        }
+        let routedWindowLabel: string | undefined;
+        if (asOf === undefined) {
+            const routedWindow = parseTimeWindow(query.text, now);
+            if (routedWindow !== undefined) {
+                const inWindow = new Map<string, Cand>();
+                for (const [id, cand] of candidates) {
+                    const eventAt = (cand.record as MemoryRecord & {
+                        eventAt?: unknown;
+                    }).eventAt;
+                    const ts = typeof eventAt === 'number' && Number.isFinite(eventAt) ? eventAt : (cand.record.createdAt ?? 0);
+                    if (ts >= routedWindow.from && ts < routedWindow.to)
+                        inWindow.set(id, cand);
+                }
+                if (inWindow.size > 0) {
+                    candidates.clear();
+                    for (const [id, cand] of inWindow)
+                        candidates.set(id, cand);
+                    routedWindowLabel = routedWindow.label;
+                }
+            }
+        }
+        const profile = queryProfile(query.text);
+        const hybrid = hybridWeights(profile);
+        for (const cand of candidates.values()) {
+            const lex = cand.lexScore;
+            const vec = cand.vecScore;
+            if (lex !== undefined && vec !== undefined)
+                cand.recallScore = Math.max(vec, blendHybrid(lex, vec, hybrid));
+            else if (lex !== undefined)
+                cand.recallScore = lex;
+            else if (vec !== undefined)
+                cand.recallScore = vec;
+        }
+        let graphIds: string[] = [];
+        let queryEntitySeeded = false;
+        const graphSettings = this.injectSettings().graph;
+        let graphWeight = graphSettings.weight;
+        if (this.cfg.graphExpansion.enabled && graphSettings.enabled) {
+            graphWeight = graphSettings.weight * graphWeightFactor(profile);
+            const graphPoolSize = stores.reduce((sum, { store }) => sum + store.records.size, 0);
+            // 图扩展只看「命中候选 + 显式关联邻居 + 标签邻居」，避免每次查询都全量建图。
+            const graphSeedLimit = Math.max(1, this.cfg.graphExpansion.seedCount);
+            const graphSeeds = new Set<string>(
+                [...candidates.values()]
+                    .sort((a, b) => b.recallScore - a.recallScore || a.record.id.localeCompare(b.record.id))
+                    .slice(0, graphSeedLimit)
+                    .map((c) => c.record.id),
+            );
+            const linkNeighbors = new Map<string, Set<string>>();
+            for (const [from, to] of this.links.edges()) {
+                if (graphSeeds.has(from)) {
+                    let set = linkNeighbors.get(from);
+                    if (set === undefined) { set = new Set(); linkNeighbors.set(from, set); }
+                    set.add(to);
+                }
+                if (graphSeeds.has(to)) {
+                    let set = linkNeighbors.get(to);
+                    if (set === undefined) { set = new Set(); linkNeighbors.set(to, set); }
+                    set.add(from);
+                }
+            }
+            const pickedIds = new Set<string>(graphSeeds);
+            for (const neighbors of linkNeighbors.values())
+                for (const id of neighbors)
+                    pickedIds.add(id);
+            const neighborCap = Math.max(16, Math.min(40, this.cfg.graphExpansion.limit * 5));
+            const seedTags = new Set<string>();
+            for (const id of graphSeeds) {
+                const rec = this.findById(id);
+                for (const tag of rec?.tags ?? [])
+                    seedTags.add(String(tag).toLowerCase());
+            }
+            if (seedTags.size > 0) {
+                let added = 0;
+                for (const { store } of stores) {
+                    if (added >= neighborCap)
+                        break;
+                    for (const id of store.lex.byTags(seedTags, neighborCap - added)) {
+                        if (pickedIds.has(id))
+                            continue;
+                        pickedIds.add(id);
+                        added += 1;
+                        if (added >= neighborCap)
+                            break;
+                    }
+                }
+            }
+            // 实体桥接：用实体倒排找与 seed 共享实体的记录，只把这批邻域放进图，
+            // 既保留多跳补召回，又不至于每次查询都为全库两两建边。
+            const entityIndexes = stores.map(({ store }) => this.ensureEntityIndex(store));
+            {
+                const seedEntities = new Set<string>();
+                for (const id of graphSeeds) {
+                    const rec = this.findById(id);
+                    if (rec === undefined)
+                        continue;
+                    for (const entity of this.graphEntitiesFor(rec))
+                        seedEntities.add(entityNodeId(entity.type, entity.normalized));
+                }
+                let added = 0;
+                for (const key of seedEntities) {
+                    for (const index of entityIndexes) {
+                        for (const id of index.neighbors([key], neighborCap - added)) {
+                            if (added >= neighborCap)
+                                break;
+                            if (pickedIds.has(id))
+                                continue;
+                            pickedIds.add(id);
+                            added += 1;
+                        }
+                    }
+                }
+            }
+            const eligible: Array<{
+                id: string;
+                content: string;
+                tags?: readonly string[];
+                supersedes?: string;
+                scope: string;
+            }> = [];
+            for (const id of pickedIds) {
+                let rec: MemoryRecord | undefined;
+                for (const { store } of stores) {
+                    rec = store.records.get(id);
+                    if (rec !== undefined)
+                        break;
+                }
+                if (rec === undefined)
+                    continue;
+                if (!includeSuperseded && retired.has(rec.id))
+                    continue;
+                if (!isRecordVisible(rec, { includeDormant, includeTombstoned, includeExpired, now }))
+                    continue;
+                if (kindFilter !== undefined && !kindFilter(rec.scope, rec.kind))
+                    continue;
+                if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                    continue;
+                const lineage = rec as {
+                    supersedes?: unknown;
+                };
+                eligible.push({
+                    id: rec.id,
+                    content: rec.content,
+                    ...(rec.tags !== undefined ? { tags: rec.tags } : {}),
+                    ...(typeof lineage.supersedes === 'string' ? { supersedes: lineage.supersedes } : {}),
+                    scope: rec.scope,
+                });
+            }
+            if (graphPoolSize >= this.cfg.graphExpansion.minRecords) {
+                const graph = buildAssociationGraph(eligible, { entitiesOf: (record) => this.graphEntitiesFor(record), extraEdges: this.links.edges() });
+                const communities = detectCommunities(graph);
+                const deficit = Math.max(0, topK - candidates.size);
+                const budget = adaptiveExpansionBudget({
+                    recordCount: graphPoolSize,
+                    minRecords: this.cfg.graphExpansion.minRecords,
+                    deficit,
+                    limit: this.cfg.graphExpansion.limit,
+                    seedCount: this.cfg.graphExpansion.seedCount,
+                    minRelative: this.cfg.graphExpansion.minRelative,
+                });
+                const entitySeeds = queryEntitySeeds(query.text, graph);
+                if (entitySeeds.length > 0)
+                    queryEntitySeeded = true;
+                const seeds: Array<readonly [
+                    string,
+                    number
+                ]> = [...candidates.values()]
+                    .filter((cand) => cand.recallScore > 0)
+                    .sort((a, b) => b.recallScore - a.recallScore || a.record.id.localeCompare(b.record.id))
+                    .slice(0, budget.seedCount)
+                    .map((cand) => [cand.record.id, cand.recallScore] as const);
+                for (const [id, weight] of entitySeeds) {
+                    if (seeds.some((seed) => seed[0] === id))
+                        continue;
+                    seeds.push([id, weight * 0.8] as const);
+                }
+                if (seeds.length > 0) {
+                    const ppr = personalizedPageRank(graph, seeds, {
+                        alpha: this.cfg.graphExpansion.alpha,
+                        maxIterations: this.cfg.graphExpansion.iterations,
+                    });
+                    const picks = pickGraphExpansion({
+                        ppr,
+                        avoid: new Set(candidates.keys()),
+                        limit: budget.limit,
+                        minRelative: budget.minRelative,
+                        community: { labels: communities, maxPerCommunity: this.cfg.graphExpansion.maxPerCommunity },
+                    });
+                    for (const hit of picks) {
+                        const record = this.findById(hit.id);
+                        if (record === undefined)
+                            continue;
+                        if (blockedFilter !== undefined && blockedFilter({ id: record.id, scope: record.scope }))
+                            continue;
+                        if (!isRecordVisible(record, { includeDormant, includeTombstoned, includeExpired, now }))
+                            continue;
+                        const store = stores.find((entry) => entry.scope === record.scope)?.store;
+                        candidates.set(hit.id, {
+                            record,
+                            recallScore: Math.min(0.26, 0.22 + 0.38 * hit.relative),
+                            isGlobal: record.scope === 'global',
+                            vector: store?.vectors.get(hit.id) ?? null,
+                            synthetic: true,
+                            graphExpanded: true,
+                        });
+                        graphIds.push(hit.id);
+                    }
+                }
+            }
+        }
+        const fusionBonus = new Map<string, number>();
+        if (this.cfg.bm25.enabled || this.cfg.fusion.enabled) {
+            const perScope: Array<{
+                scope: MemoryScope;
+                store: ScopeStore;
+                index: Bm25Index;
+            }> = [];
+            const isVisibleRecord = (rec: MemoryRecord): boolean => {
+                if (!includeSuperseded && retired.has(rec.id))
+                    return false;
+                if (!isRecordVisible(rec, { includeDormant, includeTombstoned, includeExpired, now }))
+                    return false;
+                if (kindFilter !== undefined && !kindFilter(rec.scope, rec.kind))
+                    return false;
+                if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                    return false;
+                return true;
+            };
+            for (const { store, scope } of stores) {
+                if (store.records.size === 0)
+                    continue;
+                const index = store.lex.asBm25();
+                perScope.push({ scope, store, index });
+            }
+            const byLexical = [...candidates.values()]
+                .filter((c) => c.lexScore !== undefined)
+                .sort((a, b) => (b.lexScore ?? 0) - (a.lexScore ?? 0) || a.record.id.localeCompare(b.record.id))
+                .map((c) => c.record.id);
+            const byVector = [...candidates.values()]
+                .filter((c) => c.vecScore !== undefined)
+                .sort((a, b) => (b.vecScore ?? 0) - (a.vecScore ?? 0) || a.record.id.localeCompare(b.record.id))
+                .map((c) => c.record.id);
+            const bm25Ids: string[] = [];
+            if (this.cfg.bm25.enabled) {
+                for (const part of perScope) {
+                    let added = 0;
+                    for (const hit of part.store.lex.search(queryTokens, recallN * 4)) {
+                        const hitRecord = part.store.records.get(hit.id);
+                        if (hitRecord === undefined || !isVisibleRecord(hitRecord))
+                            continue;
+                        bm25Ids.push(hit.id);
+                        added += 1;
+                        if (added >= recallN * 2)
+                            break;
+                    }
+                }
+            }
+            let expandedIds: string[] = [];
+            if (this.cfg.variants.enabled && perScope.length > 0) {
+                const neighbors = [...candidates.values()]
+                    .sort((a, b) => b.recallScore - a.recallScore)
+                    .slice(0, this.cfg.variants.maxNeighbors)
+                    .map((c) => ({ content: c.record.content, tags: c.record.tags ?? [] }));
+                const variants = expandQueries(query.text, { neighbors, maxVariants: this.cfg.variants.maxVariants });
+                const seen = new Set<string>();
+                for (const variant of variants) {
+                    if (variant.kind === 'original')
+                        continue;
+                    for (const part of perScope) {
+                        let added = 0;
+                        for (const hit of part.store.lex.search(variant.tokens, recallN * 4)) {
+                            const variantRecord = part.store.records.get(hit.id);
+                            if (variantRecord === undefined || !isVisibleRecord(variantRecord))
+                                continue;
+                            seen.add(hit.id);
+                            added += 1;
+                            if (added >= recallN * 2)
+                                break;
+                        }
+                    }
+                }
+                expandedIds = [...seen];
+            }
+            let prfIds: string[] = [];
+            if (this.cfg.lexicalPrf.enabled && perScope.length > 0 && candidates.size <= this.cfg.lexicalPrf.maxCandidates) {
+                const queryTokenSet = new Set(queryTokens);
+                const seen = new Set<string>();
+                for (const part of perScope) {
+                    const pseudo = [...candidates.values()]
+                        .filter((cand) => {
+                            const candidateRecord = part.store.records.get(cand.record.id);
+                            return candidateRecord !== undefined && isVisibleRecord(candidateRecord);
+                        })
+                        .sort((a, b) => (b.lexScore ?? b.recallScore) - (a.lexScore ?? a.recallScore) || a.record.id.localeCompare(b.record.id))
+                        .slice(0, 3)
+                        .map((cand) => part.index.docs.get(cand.record.id))
+                        .filter((doc): doc is NonNullable<typeof doc> => doc !== undefined);
+                    if (pseudo.length === 0)
+                        continue;
+                    const extra = prfTokens(queryTokens, pseudo, part.index.df, part.index.n, {
+                        maxTerms: this.cfg.lexicalPrf.maxTerms,
+                        maxDfRatio: this.cfg.lexicalPrf.maxDfRatio,
+                        maxDf: this.cfg.lexicalPrf.maxDf,
+                    });
+                    if (extra.length === 0)
+                        continue;
+                    const expandedTokens = [...queryTokenSet, ...extra];
+                    let added = 0;
+                    for (const hit of part.store.lex.search(expandedTokens, recallN * 4)) {
+                        const expandedRecord = part.store.records.get(hit.id);
+                        if (expandedRecord === undefined || !isVisibleRecord(expandedRecord))
+                            continue;
+                        seen.add(hit.id);
+                        added += 1;
+                        if (added >= recallN * 2)
+                            break;
+                    }
+                }
+                prfIds = [...seen];
+            }
+            const ensureCandidate = (id: string): boolean => {
+                if (candidates.has(id))
+                    return true;
+                for (const part of perScope) {
+                    const rec = part.store.records.get(id);
+                    if (rec === undefined || !isVisibleRecord(rec))
+                        continue;
+                    candidates.set(id, { record: rec, recallScore: 0.2, isGlobal: rec.scope === 'global', vector: part.store.vectors.get(id) ?? null, synthetic: true });
+                    return true;
+                }
+                return false;
+            };
+            if (this.cfg.fusion.addCandidates)
+                for (const id of [...bm25Ids, ...expandedIds])
+                    ensureCandidate(id);
+            for (const id of prfIds)
+                ensureCandidate(id);
+            if (this.cfg.fusion.enabled && candidates.size > 0 && perScope.length > 0) {
+                const lexicalList = this.cfg.bm25.enabled && bm25Ids.length > 0 ? bm25Ids : byLexical;
+                const lists = [
+                    { name: 'lexical', ids: lexicalList, weight: this.cfg.fusion.weights.lexical },
+                    { name: 'vector', ids: byVector, weight: this.cfg.fusion.weights.vector },
+                    ...(expandedIds.length > 0 ? [{ name: 'expanded', ids: expandedIds, weight: this.cfg.fusion.weights.expanded }] : []),
+                    ...(prfIds.length > 0 ? [{ name: 'prf', ids: prfIds, weight: this.cfg.lexicalPrf.weight }] : []),
+                    ...(graphIds.length > 0 ? [{ name: 'graph', ids: graphIds, weight: graphWeight }] : []),
+                ].filter((list) => list.ids.length > 0);
+                if (lists.length > 0) {
+                    const fused = reciprocalRankFusion(lists, { k: this.cfg.fusion.k, limit: Math.max(recallN * 3, candidates.size) });
+                    const normalized = normalizeScores(fused.map((hit) => hit.score));
+                    for (let i = 0; i < fused.length; i++) {
+                        const id = fused[i]!.id;
+                        if (!candidates.has(id))
+                            continue;
+                        const bonus = Math.max(0, Math.min(1, normalized[i] ?? 0));
+                        fusionBonus.set(id, bonus);
+                        const cand = candidates.get(id);
+                        if (cand !== undefined && cand.synthetic === true)
+                            cand.recallScore = Math.min(cand.recallScore, 0.2 + 0.4 * bonus);
+                    }
+                }
+            }
+        }
+        const fallbackIdSet = new Set<string>();
+        const associationExpandedIds = new Set<string>();
+        if (candidates.size === 0 && this.cfg.vector.recallFallback.enabled) {
+            const fallback = this.cfg.vector.recallFallback;
+            const rescueFloor = Math.max(fallback.noiseFloor, this.cfg.vector.minScore - fallback.relax);
+            let best: {
+                record: MemoryRecord;
+                score: number;
+            } | undefined;
+            if (allowVector && qvec?.[0] !== undefined) {
+                for (const { store } of stores) {
+                    for (const [id, vec] of store.vectors) {
+                        const rec = store.records.get(id);
+                        if (rec === undefined)
+                            continue;
+                        if (!includeSuperseded && retired.has(rec.id))
+                            continue;
+                        if (!isRecordVisible(rec, { includeDormant, includeTombstoned, includeExpired, now }))
+                            continue;
+                        if (kindFilter !== undefined && !kindFilter(rec.scope, rec.kind))
+                            continue;
+                        if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                            continue;
+                        const sim = cosine(qvec[0]!, vec);
+                        if (sim < rescueFloor)
+                            continue;
+                        if (best === undefined || sim > best.score)
+                            best = { record: rec, score: sim };
+                    }
+                }
+                if (best !== undefined) {
+                    const store = stores.find((entry) => entry.scope === best!.record.scope)?.store;
+                    candidates.set(best.record.id, {
+                        record: best.record,
+                        recallScore: best.score,
+                        vecScore: best.score,
+                        isGlobal: best.record.scope === 'global',
+                        vector: store?.vectors.get(best.record.id) ?? null,
+                    });
+                    fallbackIdSet.add(best.record.id);
+                }
+            }
+            if (candidates.size === 0) {
+                let bestLex = 0;
+                let bestRec: MemoryRecord | undefined;
+                for (const { store } of stores) {
+                    for (const hit of store.lex.search(queryTokens, 20)) {
+                        const rec = store.records.get(hit.id);
+                        if (rec === undefined)
+                            continue;
+                        if (!includeSuperseded && retired.has(rec.id))
+                            continue;
+                        if (!isRecordVisible(rec, { includeDormant, includeTombstoned, includeExpired, now }))
+                            continue;
+                        if (kindFilter !== undefined && !kindFilter(rec.scope, rec.kind))
+                            continue;
+                        if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                            continue;
+                        if (!store.lex.hasContentHit(rec.id, queryTokens))
+                            continue;
+                        const lex = store.lex.lexicalRatio(rec.id, queryTokens);
+                        if (lex > bestLex) {
+                            bestLex = lex;
+                            bestRec = rec;
+                        }
+                    }
+                }
+                if (bestRec !== undefined) {
+                    const store = stores.find((entry) => entry.scope === bestRec!.scope)?.store;
+                    candidates.set(bestRec.id, {
+                        record: bestRec,
+                        recallScore: bestLex,
+                        isGlobal: bestRec.scope === 'global',
+                        vector: store?.vectors.get(bestRec.id) ?? null,
+                    });
+                    fallbackIdSet.add(bestRec.id);
+                }
+            }
+        }
+        const preferredTypes: MemoryType[] | undefined = this.cfg.typedScoring
+            ? [...new Set(analysis.kindsPreferred.map((kind) => inferMemoryType({ kind })))]
+            : undefined;
+        if (candidates.size > 0 && graphSettings.enabled) {
+            const seeds = [...candidates.values()].sort((a, b) => b.recallScore - a.recallScore).slice(0, 5);
+            for (const seed of seeds) {
+                for (const neighbor of this.associations.neighbors(seed.record.id, 8, now)) {
+                    if (candidates.has(neighbor.id))
+                        continue;
+                    let record: MemoryRecord | undefined;
+                    let vector: Float32Array | null = null;
+                    let foundScope = '';
+                    for (const entry of stores) {
+                        const candidateRecord = entry.store.records.get(neighbor.id) as MemoryRecord | undefined;
+                        if (candidateRecord === undefined)
+                            continue;
+                        record = candidateRecord;
+                        vector = entry.store.vectors.get(neighbor.id) ?? null;
+                        foundScope = entry.store.scope;
+                        break;
+                    }
+                    if (record === undefined)
+                        continue;
+                    if (!isRecordVisible(record, { includeDormant, includeTombstoned, includeExpired, now }))
+                        continue;
+                    if (kindFilter !== undefined && !kindFilter(foundScope, record.kind))
+                        continue;
+                    if (blockedFilter !== undefined && blockedFilter({ id: record.id, scope: record.scope }))
+                        continue;
+                    const score = Math.min(1, Math.max(0, seed.recallScore)) * (0.25 + 0.75 * neighbor.weight);
+                    candidates.set(record.id, {
+                        record, recallScore: score, isGlobal: record.scope === 'global', vector,
+                    });
+                    associationExpandedIds.add(record.id);
+                }
+            }
+        }
+        const associationAffinity = new Map<string, number>();
+        if (candidates.size > 1 && graphSettings.enabled) {
+            for (const id of candidates.keys()) {
+                let sum = 0;
+                for (const neighbor of this.associations.neighbors(id, 8, now)) {
+                    const other = candidates.get(neighbor.id);
+                    if (other === undefined)
+                        continue;
+                    sum += neighbor.weight * Math.min(1, Math.max(0, other.recallScore));
+                }
+                if (sum > 0)
+                    associationAffinity.set(id, Math.min(1, sum));
+            }
+        }
+        const eventExpandedIds = new Set<string>();
+        if (candidates.size > 0 && graphSettings.enabled && (this.structuredGraphSeen || !this.structuredGraphChecked)) {
+            let sawStructured = false;
+            const locatedById = new Map<string, {
+                record: MemoryRecord;
+                store: ScopeStore;
+            }>();
+            const byEpisode = new Map<string, string[]>();
+            const episodeTimes = new Map<string, { min: number; max: number }>();
+            const timeOf = (record: MemoryRecord): number => {
+                const structured = record as MemoryRecord & {
+                    eventAt?: unknown;
+                };
+                if (typeof structured.eventAt === 'number' && Number.isFinite(structured.eventAt))
+                    return structured.eventAt;
+                if (typeof record.validFrom === 'number' && Number.isFinite(record.validFrom))
+                    return record.validFrom;
+                return typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) ? record.createdAt : 0;
+            };
+            const effects = new Map<string, string[]>();
+            const episodeTags = new Map<string, Set<string>>();
+            const episodeKinds = new Map<string, Set<string>>();
+            for (const { store } of stores) {
+                for (const record of store.records.values()) {
+                    locatedById.set(record.id, { record, store });
+                    const structured = record as MemoryRecord & {
+                        episodeId?: unknown;
+                        causes?: unknown;
+                    };
+                    if ((typeof structured.episodeId === 'string' && structured.episodeId !== '') || Array.isArray(structured.causes))
+                        sawStructured = true;
+                    if (typeof structured.episodeId === 'string' && structured.episodeId !== '') {
+                        const list = byEpisode.get(structured.episodeId) ?? [];
+                        list.push(record.id);
+                        byEpisode.set(structured.episodeId, list);
+                        const time = timeOf(record);
+                        const span = episodeTimes.get(structured.episodeId) ?? { min: time, max: time };
+                        span.min = Math.min(span.min, time);
+                        span.max = Math.max(span.max, time);
+                        episodeTimes.set(structured.episodeId, span);
+                        const tags = episodeTags.get(structured.episodeId) ?? new Set<string>();
+                        if (Array.isArray(record.tags)) {
+                            for (const tag of record.tags) {
+                                if (typeof tag === 'string' && tag.trim() !== '')
+                                    tags.add(tag.trim().toLowerCase());
+                            }
+                        }
+                        episodeTags.set(structured.episodeId, tags);
+                        const kinds = episodeKinds.get(structured.episodeId) ?? new Set<string>();
+                        if (typeof record.kind === 'string' && record.kind.trim() !== '')
+                            kinds.add(record.kind.trim().toLowerCase());
+                        episodeKinds.set(structured.episodeId, kinds);
+                    }
+                    if (Array.isArray(structured.causes)) {
+                        for (const cause of structured.causes) {
+                            if (typeof cause !== 'string' || cause === '')
+                                continue;
+                            const list = effects.get(cause) ?? [];
+                            list.push(record.id);
+                            effects.set(cause, list);
+                        }
+                    }
+                }
+            }
+            this.structuredGraphSeen = this.structuredGraphSeen || sawStructured;
+            this.structuredGraphChecked = true;
+            const addNeighbor = (seedScore: number, neighborId: string, weight = 1): void => {
+                if (candidates.has(neighborId) || eventExpandedIds.has(neighborId))
+                    return;
+                const located = locatedById.get(neighborId);
+                if (located === undefined)
+                    return;
+                if (!isRecordVisible(located.record, { includeDormant, includeTombstoned, includeExpired, now }))
+                    return;
+                if (kindFilter !== undefined && !kindFilter(located.record.scope, located.record.kind))
+                    return;
+                if (blockedFilter !== undefined && blockedFilter({ id: located.record.id, scope: located.record.scope }))
+                    return;
+                candidates.set(located.record.id, {
+                    record: located.record,
+                    recallScore: Math.min(1, Math.max(0, seedScore)) * 0.45 * weight,
+                    isGlobal: located.record.scope === 'global',
+                    vector: located.store.vectors.get(located.record.id) ?? null,
+                });
+                eventExpandedIds.add(located.record.id);
+            };
+            const seeds = [...candidates.values()].sort((a, b) => b.recallScore - a.recallScore).slice(0, 5);
+            for (const seed of seeds) {
+                const structured = seed.record as MemoryRecord & {
+                    episodeId?: unknown;
+                    causes?: unknown;
+                };
+                if (typeof structured.episodeId === 'string' && structured.episodeId !== '') {
+                    const span = episodeTimes.get(structured.episodeId);
+                    const seedTime = timeOf(seed.record);
+                    for (const id of byEpisode.get(structured.episodeId) ?? []) {
+                        const neighbor = locatedById.get(id)?.record;
+                        const proximity = neighbor !== undefined && span !== undefined && span.max > span.min
+                            ? Math.max(0, 1 - Math.min(1, Math.abs(timeOf(neighbor) - seedTime) / (span.max - span.min)))
+                            : 1;
+                        addNeighbor(seed.recallScore, id, 0.55 + 0.45 * proximity);
+                    }
+                }
+                if (Array.isArray(structured.causes)) {
+                    for (const cause of structured.causes) {
+                        if (typeof cause === 'string')
+                            addNeighbor(seed.recallScore, cause);
+                    }
+                }
+                for (const effect of effects.get(seed.record.id) ?? [])
+                    addNeighbor(seed.recallScore, effect);
+            }
+            const jaccard = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => {
+                if (a.size === 0 || b.size === 0)
+                    return 0;
+                let intersection = 0;
+                for (const item of a) {
+                    if (b.has(item))
+                        intersection += 1;
+                }
+                const union = a.size + b.size - intersection;
+                return union > 0 ? intersection / union : 0;
+            };
+            for (const seed of seeds) {
+                const seedEpisode = (seed.record as MemoryRecord & {
+                    episodeId?: unknown;
+                }).episodeId;
+                if (typeof seedEpisode !== 'string' || seedEpisode === '')
+                    continue;
+                const seedTags = episodeTags.get(seedEpisode) ?? new Set<string>();
+                const seedKinds = episodeKinds.get(seedEpisode) ?? new Set<string>();
+                const analogies: Array<{
+                    id: string;
+                    score: number;
+                }> = [];
+                for (const otherId of byEpisode.keys()) {
+                    if (otherId === seedEpisode)
+                        continue;
+                    const tagSim = jaccard(seedTags, episodeTags.get(otherId) ?? new Set<string>());
+                    if (tagSim <= 0)
+                        continue;
+                    const kindSim = jaccard(seedKinds, episodeKinds.get(otherId) ?? new Set<string>());
+                    const score = 0.7 * tagSim + 0.3 * kindSim;
+                    if (score >= 0.3)
+                        analogies.push({ id: otherId, score });
+                }
+                analogies.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+                for (const analog of analogies.slice(0, 2)) {
+                    for (const id of byEpisode.get(analog.id) ?? [])
+                        addNeighbor(seed.recallScore, id);
+                }
+            }
+            for (const id of eventExpandedIds)
+                associationAffinity.set(id, Math.max(associationAffinity.get(id) ?? 0, 0.6));
+        }
+        const relationExpandedIds = new Set<string>();
+        let relationDirectMatched = 0;
+        if (this.cfg.analysis.expansion) {
+            try {
+                const confirmedRelations = this.analysisRepo.listRelations().filter((relation) => relation.status === 'confirmed');
+                const queryEntities = new Set(extractEntities(query.text).map((entity) => entityNodeId(entity.type, entity.normalized)));
+                if (confirmedRelations.length > 0 && queryEntities.size > 0 && (candidates.size > 0 || RELATION_QUERY_RE.test(query.text))) {
+                    const related = confirmedRelations.filter((relation) => queryEntities.has(relation.sourceEntityId) || queryEntities.has(relation.targetEntityId));
+                    const direct = RELATION_QUERY_RE.test(query.text)
+                        ? related.filter((relation) => queryEntities.has(relation.sourceEntityId) && queryEntities.has(relation.targetEntityId))
+                        : [];
+                    if (related.length > 0 || direct.length > 0) {
+                        const located = new Map<string, {
+                            record: MemoryRecord;
+                            store: ScopeStore;
+                        }>();
+                        for (const { store } of stores) {
+                            for (const record of store.records.values())
+                                located.set(record.id, { record, store });
+                        }
+                        let bestSeed = 0;
+                        for (const candidate of candidates.values())
+                            bestSeed = Math.max(bestSeed, candidate.recallScore);
+                        if (candidates.size > 0) {
+                            for (const relation of related) {
+                                const weight = 0.6 + 0.4 * Math.max(0, Math.min(1, relation.confidenceScore));
+                                for (const id of relation.sourceMemoryIds ?? []) {
+                                    if (candidates.has(id) || relationExpandedIds.has(id))
+                                        continue;
+                                    const entry = located.get(id);
+                                    if (entry === undefined)
+                                        continue;
+                                    if (!isRecordVisible(entry.record, { includeDormant, includeTombstoned, includeExpired, now }))
+                                        continue;
+                                    if (kindFilter !== undefined && !kindFilter(entry.record.scope, entry.record.kind))
+                                        continue;
+                                    if (blockedFilter !== undefined && blockedFilter({ id: entry.record.id, scope: entry.record.scope }))
+                                        continue;
+                                    candidates.set(entry.record.id, {
+                                        record: entry.record,
+                                        recallScore: Math.min(1, Math.max(0, bestSeed)) * 0.45 * weight,
+                                        isGlobal: entry.record.scope === 'global',
+                                        vector: entry.store.vectors.get(entry.record.id) ?? null,
+                                        graphExpanded: true,
+                                    });
+                                    relationExpandedIds.add(entry.record.id);
+                                }
+                            }
+                        }
+                        for (const relation of direct) {
+                            for (const id of relation.sourceMemoryIds ?? []) {
+                                const existing = candidates.get(id);
+                                if (existing !== undefined) {
+                                    if (existing.recallScore < 0.85)
+                                        existing.recallScore = 0.85;
+                                    relationDirectMatched += 1;
+                                    continue;
+                                }
+                                const entry = located.get(id);
+                                if (entry === undefined)
+                                    continue;
+                                if (!isRecordVisible(entry.record, { includeDormant, includeTombstoned, includeExpired, now }))
+                                    continue;
+                                if (kindFilter !== undefined && !kindFilter(entry.record.scope, entry.record.kind))
+                                    continue;
+                                if (blockedFilter !== undefined && blockedFilter({ id: entry.record.id, scope: entry.record.scope }))
+                                    continue;
+                                candidates.set(entry.record.id, {
+                                    record: entry.record,
+                                    recallScore: 0.85,
+                                    isGlobal: entry.record.scope === 'global',
+                                    vector: entry.store.vectors.get(entry.record.id) ?? null,
+                                    graphExpanded: true,
+                                });
+                                relationExpandedIds.add(entry.record.id);
+                                relationDirectMatched += 1;
+                            }
+                        }
+                        for (const id of relationExpandedIds)
+                            associationAffinity.set(id, Math.max(associationAffinity.get(id) ?? 0, 0.5));
+                    }
+                }
+            }
+            catch (error) { noteError('source/memory-local/src/index.ts:relation-expansion', error); }
+        }
+        const rankBreakdownOf = (c: Cand) => {
+            const rec = c.record as MemoryRecord & {
+                stability?: number;
+                difficulty?: number;
+                utility?: number;
+                useCount?: number;
+                lastUsedAt?: number;
+            };
+            return explainCandidate({
+                id: rec.id,
+                relevance: Math.min(1, Math.max(0, c.recallScore)),
+                importance: rec.importance,
+                content: rec.content,
+                kind: rec.kind,
+                accessCount: rec.accessCount,
+                createdAt: rec.createdAt,
+                ...(rec.stability !== undefined ? { stability: rec.stability } : {}),
+                ...(rec.difficulty !== undefined ? { difficulty: rec.difficulty } : {}),
+                ...(rec.utility !== undefined ? { utility: rec.utility } : {}),
+                ...(rec.useCount !== undefined ? { useCount: rec.useCount } : {}),
+                ...(rec.lastUsedAt !== undefined ? { lastUsedAt: rec.lastUsedAt } : {}),
+                superseded: retired.has(rec.id),
+            }, { now, halfLifeDays: this.cfg.halfLifeDays });
+        };
+        const strengthOf = (c: Cand): number => rankBreakdownOf(c).score;
+        const shape = (c: Cand): number => {
+            const base = asOf !== undefined
+                ? c.recallScore
+                : this.cfg.strengthRanking
+                ? strengthOf(c)
+                : recordScore(c.recallScore, c.record.importance, c.record.accessCount, c.record.lastAccessedAt, {
+                    now,
+                    halfLifeDays: this.cfg.halfLifeDays,
+                    superseded: retired.has(c.record.id),
+                });
+            const temporal = includeExpired || !this.cfg.temporalWeighting ? 1 : temporalBoost(c.record, now);
+            const weights = this.fusionWeights();
+            const lexPart = c.lexScore !== undefined ? (weights.lexical - 1) : 0;
+            const graphPart = c.graphExpanded === true ? (weights.graph - 1) : 0;
+            const fusion = 1 + 0.1 * (fusionBonus.get(c.record.id) ?? 0) + 0.05 * (lexPart + graphPart);
+            const semanticLayer = this.cfg.semanticLayerBoost > 0
+                && Array.isArray(c.record.tags)
+                && c.record.tags.some((tag) => String(tag).toLowerCase() === 'consolidated')
+                ? 1 + this.cfg.semanticLayerBoost
+                : 1;
+            const explicitType = parseMemoryType(c.record.memoryType);
+            const typeLayer = this.cfg.typedScoring && preferredTypes !== undefined && explicitType !== undefined
+                ? typeIntentBoost(explicitType, preferredTypes)
+                : 1;
+            return base * temporal * fusion * semanticLayer * typeLayer * primingOf(c.record.id);
+        };
+        const activationInputOf = (c: Cand): ActivationInput => {
+            const rec = c.record as MemoryRecord & {
+                memoryType?: string;
+            };
+            const breakdown = rankBreakdownOf(c);
+            const weights = this.fusionWeights();
+            const lexPart = c.lexScore !== undefined ? (weights.lexical - 1) : 0;
+            const graphPart = c.graphExpanded === true ? (weights.graph - 1) : 0;
+            const bonusValue = fusionBonus.get(rec.id) ?? 0;
+            const fusion = 1 + 0.1 * bonusValue + 0.05 * (lexPart + graphPart);
+            const semanticLayer = this.cfg.semanticLayerBoost > 0
+                && Array.isArray(rec.tags)
+                && rec.tags.some((tag) => String(tag).toLowerCase() === 'consolidated')
+                ? 1 + this.cfg.semanticLayerBoost
+                : 1;
+            const explicitType = parseMemoryType(rec.memoryType);
+            const typeLayer = this.cfg.typedScoring && preferredTypes !== undefined && explicitType !== undefined
+                ? typeIntentBoost(explicitType, preferredTypes)
+                : 1;
+            const temporal = includeExpired || !this.cfg.temporalWeighting ? 1 : temporalBoost(rec, now);
+            const calibrated = this.calibration();
+            const trustRaw = (rec as MemoryRecord & {
+                trust?: unknown;
+            }).trust;
+            const sourceKey = typeof trustRaw === 'string' && trustRaw.trim() !== ''
+                ? trustRaw.trim()
+                : typeof rec.source?.origin === 'string' ? rec.source.origin : 'unknown';
+            const sourceStats = calibrated.sources[sourceKey];
+            const baseConfidence = typeof (rec as MemoryRecord & {
+                confidence?: unknown;
+            }).confidence === 'number' && Number.isFinite((rec as MemoryRecord & {
+                confidence?: unknown;
+            }).confidence)
+                ? Math.min(1, Math.max(0, Number((rec as MemoryRecord & {
+                        confidence?: unknown;
+                    }).confidence)))
+                : 1;
+            const confidence = sourceStats === undefined
+                ? baseConfidence
+                : Math.min(1, Math.max(0, baseConfidence * 0.5 + sourceStats.reliability * 0.5));
+            return {
+                relevance: Math.min(1, Math.max(0, c.recallScore)),
+                importance: rec.importance ?? 0,
+                retention: breakdown.retention,
+                utility: breakdown.utility,
+                confidence,
+                association: associationAffinity.get(rec.id) ?? 0,
+                goal: 0,
+                temporal,
+                contextBoost: fusion * semanticLayer * typeLayer * primingOf(rec.id),
+                superseded: retired.has(rec.id),
+            };
+        };
+        const lexOrder = [...candidates.values()]
+            .sort((a, b) => (b.lexScore ?? 0) - (a.lexScore ?? 0))
+            .map((c) => c.record.id);
+        const graphOrder = [...fusionBonus.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+        const rankMap = new Map<string, Partial<Record<FusionChannel, number>>>();
+        const putRank = (id: string, channel: FusionChannel, rank: number): void => {
+            const entry = rankMap.get(id) ?? {};
+            entry[channel] = rank;
+            rankMap.set(id, entry);
+        };
+        lexOrder.forEach((id, rank) => putRank(id, 'lexical', rank));
+        graphOrder.forEach((id, rank) => putRank(id, 'graph', rank));
+        this.lastSearchRanks = rankMap;
+        if (asOf !== undefined) {
+            for (const [id, candidate] of [...candidates.entries()]) {
+                if ((candidate.record.createdAt ?? 0) > asOf)
+                    candidates.delete(id);
+            }
+        }
+        const ranked = [...candidates.values()]
+            .sort((a, b) => shape(b) - shape(a)
+            || scopeTier(a.record.scope) - scopeTier(b.record.scope)
+            || a.record.id.localeCompare(b.record.id))
+            .slice(0, recallN);
+        type ShapedCand = Cand & {
+            id: string;
+            score: number;
+        };
+        let shaped: ShapedCand[] = ranked.map((c) => ({ ...c, id: c.record.id, score: shape(c) }));
+        if (asOf !== undefined)
+            shaped = shaped.filter((c) => this.recordValidAtImpl(c.record, asOf));
+        const rerankAllowed = internal.rerank !== false;
+        const httpRerankActive = rerankAllowed && this.cfg.rerank.enabled
+            && resolveRerankEndpoint(this.cfg.rerank.endpoint) !== '';
+        const llmRerankActive = rerankAllowed && this.cfg.llm.enabled && this.llmInvoke !== null;
+        const mergedIds: string[] = [];
+        const activationBreakdowns = new Map<string, ActivationBreakdown>();
+        if (shapingEnabled) {
+            if (this.cfg.shaping.floor > 0) {
+                const beforeFloor = shaped.length;
+                shaped = shaped.filter((c) => c.recallScore >= this.cfg.shaping.floor || fallbackIdSet.has(c.id) || associationExpandedIds.has(c.id) || eventExpandedIds.has(c.id) || relationExpandedIds.has(c.id));
+                belowFloorDropped = beforeFloor - shaped.length;
+            }
+            if (this.cfg.shaping.dedupeThreshold > 0 && shaped.length > 1 && asOf === undefined) {
+                const dedupe = semanticDedupe(shaped, this.cfg.shaping.dedupeThreshold);
+                shaped = dedupe.hits;
+                mergedIds.push(...dedupe.merged);
+            }
+            const pickN = Math.min(shaped.length, topK);
+            if (asOf !== undefined) {
+                shaped = shaped.slice().sort((a, b) => b.score - a.score
+                    || scopeTier(a.record.scope) - scopeTier(b.record.scope)
+                    || a.record.id.localeCompare(b.record.id)).slice(0, pickN);
+            }
+            else if (this.cfg.strengthRanking && this.cfg.shaping.activationField && shaped.length > 1) {
+                const tokenCache = new Map<string, Set<string>>();
+                const tokensOf = (c: ShapedCand): Set<string> => {
+                    let tokens = tokenCache.get(c.id);
+                    if (tokens === undefined) {
+                        tokens = new Set(tokenize(String(c.record.content ?? '')));
+                        for (const tag of c.record.tags ?? [])
+                            for (const token of tokenize(String(tag)))
+                                tokens.add(token);
+                        tokenCache.set(c.id, tokens);
+                    }
+                    return tokens;
+                };
+                const similarity = (a: ShapedCand, b: ShapedCand): number => {
+                    const ta = tokensOf(a);
+                    const tb = tokensOf(b);
+                    if (ta.size === 0 || tb.size === 0)
+                        return 0;
+                    let intersection = 0;
+                    for (const token of ta) {
+                        if (tb.has(token))
+                            intersection += 1;
+                    }
+                    const union = ta.size + tb.size - intersection;
+                    return union > 0 ? intersection / union : 0;
+                };
+                const picks = activationFieldSelect<ShapedCand>(shaped, {
+                    input: activationInputOf,
+                    similarity,
+                    limit: pickN,
+                    weights: this.cfg.cognitive.kernel.activation,
+                });
+                shaped = picks.map((pick) => {
+                    activationBreakdowns.set(pick.item.id, pick.breakdown);
+                    return { ...pick.item, score: pick.score };
+                });
+            }
+            else {
+                shaped = this.cfg.shaping.mmr && shaped.length > 1
+                    ? mmrSelect(shaped, this.cfg.shaping.mmrLambda, pickN)
+                    : shaped.slice(0, pickN);
+            }
+        }
+        const preRerankRank = new Map<string, number>();
+        const preRerankScore = new Map<string, number>();
+        if (explainEnabled) {
+            shaped.forEach((candidate, index) => {
+                preRerankRank.set(candidate.record.id, index);
+                preRerankScore.set(candidate.record.id, candidate.score);
+            });
+        }
+        const finalScores = new Map<string, number>(shaped.map((c) => [c.record.id, c.score]));
+        const guardIds = new Set(shaped.slice(0, Math.min(5, shaped.length, topK)).map((c) => c.record.id));
+        let reranked = false;
+        let rerankFailureReason: string | undefined;
+        const preScores = shaped.map((c) => c.score).sort((a, b) => b - a);
+        const rerankGateBlocked = this.cfg.llm.rerankGate !== false
+            && preScores.length >= 2
+            && preScores[0] >= (this.cfg.llm.rerankGateTop ?? 0.85)
+            && preScores[0] - preScores[1] >= (this.cfg.llm.rerankGateGap ?? 0.12);
+        const rerankCoolingDown = this.cfg.llm.enabled && this.llmInvoke !== null
+            && shaped.length >= 2 && Date.now() < this.rerankCooldownUntil;
+        if (httpRerankActive && shaped.length >= 2) {
+            const asCands = shaped.map((c) => ({ id: c.record.id, content: c.record.content, recallScore: finalScores.get(c.record.id)! }));
+            const modelKey = this.cfg.rerank.model.trim() === ''
+                ? this.cfg.rerank.endpoint
+                : `${this.cfg.rerank.model}@${this.cfg.rerank.endpoint}`;
+            const cacheKey = RerankCache.key(query.text, shaped.map((c) => c.record.id), `http:${modelKey}`);
+            let cached = this.rerankCache.get(cacheKey);
+            if (!cached) {
+                const outcome = await httpRerank({
+                    cfg: this.cfg.rerank,
+                    query: query.text,
+                    candidates: asCands,
+                    ...(query.signal !== undefined ? { signal: query.signal } : {}),
+                    ...(this.rerankFetch !== undefined ? { fetchImpl: this.rerankFetch } : {}),
+                });
+                if (outcome) {
+                    cached = { scores: outcome.scores, tokensSpent: 0 };
+                    this.rerankCache.set(cacheKey, cached);
+                }
+            }
+            if (cached) {
+                for (const { id, score } of blendHttpScores(asCands, cached.scores, this.cfg.rerank.weight)) {
+                    finalScores.set(id, score);
+                }
+                reranked = true;
+            }
+        }
+        else if (llmRerankActive && shaped.length >= 2 && !rerankGateBlocked && !rerankCoolingDown) {
+            const asCands = shaped.map((c) => ({ id: c.record.id, content: c.record.content, recallScore: finalScores.get(c.record.id)! }));
+            const cacheKey = RerankCache.key(query.text, shaped.map((c) => c.record.id), this.llmModelLabel());
+            let outcome = this.rerankCache.get(cacheKey);
+            if (!outcome) {
+                const rerankTrace: {
+                    reason?: string;
+                } = {};
+                outcome = await rerank({
+                    invoke: this.llmInvoke!,
+                    cfg: { ...this.cfg.llm, timeoutMs: this.cfg.llm.rerankTimeoutMs ?? this.cfg.llm.timeoutMs },
+                    query: query.text,
+                    candidates: asCands,
+                    budget: this.rerankBudget,
+                    signal: query.signal,
+                    trace: rerankTrace,
+                });
+                if (outcome)
+                    this.rerankCache.set(cacheKey, outcome);
+                else if (rerankTrace.reason !== undefined) {
+                    rerankFailureReason = rerankTrace.reason;
+                    if (rerankTrace.reason.startsWith('invoke-error'))
+                        this.rerankCooldownUntil = Date.now() + (this.cfg.llm.rerankCooldownMs ?? 300000);
+                }
+            }
+            if (outcome) {
+                for (const { id, score } of blendScores(asCands, outcome, this.cfg.llm.weight)) {
+                    finalScores.set(id, score);
+                }
+                reranked = true;
+            }
+        }
+        else if (llmRerankActive && shaped.length >= 2 && !rerankGateBlocked && rerankCoolingDown)
+            rerankFailureReason = 'llm-cooldown';
+        if (reranked) {
+            const byScore = (a: ShapedCand, b: ShapedCand): number => finalScores.get(b.record.id)! - finalScores.get(a.record.id)!
+                || scopeTier(a.record.scope) - scopeTier(b.record.scope)
+                || a.record.id.localeCompare(b.record.id);
+            const guarded = shaped.filter((c) => guardIds.has(c.record.id)).sort(byScore);
+            const rest = shaped.filter((c) => !guardIds.has(c.record.id)).sort(byScore);
+            shaped = [...guarded, ...rest];
+        }
+        if (this.cfg.abstention.enabled && shaped.length > 0) {
+            const direct = shaped.find((c) => c.graphExpanded !== true && c.synthetic !== true);
+            if (direct !== undefined
+                && !queryEntitySeeded
+                && !fallbackIdSet.has(direct.record.id)
+                && (direct.lexRatio ?? 0) < this.cfg.abstention.minLexRatio
+                && (direct.vecScore ?? 0) < this.cfg.abstention.minVector)
+                shaped = [];
+        }
+        const hits: MemoryHit[] = shaped.map((c, index) => ({
+            record: internal.touch === false ? c.record : touch(c.record),
+            score: round4(finalScores.get(c.record.id) ?? c.score),
+            ...(dualFast ? { fastPath: true } : {}),
+            ...(candidates.get(c.record.id)?.graphExpanded === true ? { graphExpanded: true } : {}),
+            ...(activationBreakdowns.has(c.record.id) ? { activation: activationBreakdowns.get(c.record.id) } : {}),
+            ...(explainEnabled ? {
+                trace: {
+                    ...(c.lexScore !== undefined || c.lexRatio !== undefined ? {
+                        lexical: {
+                            ...(c.lexScore !== undefined ? { score: round4(c.lexScore) } : {}),
+                            ...(c.lexRatio !== undefined ? { ratio: round4(c.lexRatio) } : {}),
+                        },
+                    } : {}),
+                    ...(c.vecScore !== undefined ? { vector: { score: round4(c.vecScore) } } : {}),
+                    graphExpanded: c.graphExpanded === true,
+                    recallScore: round4(c.recallScore),
+                    rank: index + 1,
+                    ...(preRerankRank.has(c.record.id) ? {
+                        rankBeforeRerank: preRerankRank.get(c.record.id)! + 1,
+                        scoreBeforeRerank: round4(preRerankScore.get(c.record.id)!),
+                    } : {}),
+                    ...(reranked ? { reranked: true } : {}),
+                },
+            } : {}),
+        }));
+        if (internal.touch !== false) {
+            for (const hit of hits)
+                if (isDormantRecord(hit.record))
+                    revive(this.store, hit.record.id);
+        }
+        if (internal.touch !== false)
+            for (const hit of hits)
+                this.store.touch(hit.record);
+        const recalled = hits.slice(0, topK);
+        if (shapingEnabled && asOf === undefined)
+            this.rememberDualProcessPaths(recalled.map((hit) => hit.record.id), dualFast ? 'fast' : 'slow', now);
+        if (internal.touch !== false && asOf === undefined && recalled.length > 1)
+            this.associations.strengthen(recalled.map((hit) => hit.record.id), 0.1, now);
+        const graphExpandedHits = recalled.filter((hit) => candidates.get(hit.record.id)?.graphExpanded === true).length;
+        this.lastSearchModeValue = qvec?.[0] !== undefined ? 'vector' : 'lexical';
+        this.events.recalled({
+            query: query.text,
+            hits: recalled.length,
+            mode: this.lastSearchModeValue,
+            topScopes: [...new Set(recalled.map((hit) => hit.record.scope))],
+            vector: qvec?.[0] !== undefined,
+            ...(mergedIds.length > 0 ? { merged: mergedIds.length } : {}),
+            ...(graphExpandedHits > 0 ? { graphExpanded: graphExpandedHits } : {}),
+        });
+        if (searchDiagnostics !== undefined) {
+            searchDiagnostics.latencyMs = Math.round((performance.now() - searchStartedAt) * 100) / 100;
+            searchDiagnostics.fastPath = dualFast;
+            searchDiagnostics.vectorUsed = qvec?.[0] !== undefined;
+            searchDiagnostics.candidateCount = candidates.size;
+            searchDiagnostics.rankedCount = ranked.length;
+            searchDiagnostics.belowFloorDropped = belowFloorDropped;
+            searchDiagnostics.dedupeMerged = mergedIds.length;
+            searchDiagnostics.returned = recalled.length;
+            searchDiagnostics.effectiveMinCoverage = dualProcessThreshold;
+            searchDiagnostics.rerank = reranked ? (httpRerankActive ? 'http' : llmRerankActive ? 'llm' : 'none') : 'none';
+            if (searchDiagnostics.rerank === 'none' && rerankFailureReason !== undefined)
+                searchDiagnostics.rerankReason = rerankFailureReason;
+            if (routedWindowLabel !== undefined)
+                searchDiagnostics.timeWindow = routedWindowLabel;
+            if (relationDirectMatched > 0)
+                searchDiagnostics.relationDirect = relationDirectMatched;
+        }
+        this.store.scheduleFlush();
+        return recalled;
+    }
+    async searchForPanel(input: {
+        text: string;
+        scopes: MemoryScope[];
+        topK?: number;
+    }): Promise<PanelSearchResult> {
+        const scopes: MemoryScope[] = [];
+        const seen = new Set<MemoryScope>();
+        let total = 0;
+        let embedded = 0;
+        for (const raw of input.scopes) {
+            const scope = this.canonicalScope(raw);
+            if (seen.has(scope))
+                continue;
+            seen.add(scope);
+            const store = this.store.peek(scope);
+            if (!store)
+                continue;
+            scopes.push(scope);
+            total += store.records.size;
+            embedded += store.vectors.size;
+        }
+        const configured = this.cfg.vector.enabled && this.cfg.vector.configured;
+        if (scopes.length === 0) {
+            return {
+                hits: [],
+                mode: 'lexical',
+                reason: 'no-records',
+                embedded: 0,
+                total: 0,
+            };
+        }
+        const vector = configured && embedded > 0 && this.embed.isHealthy;
+        const diagnostics: SearchDiagnostics = {};
+        const hits = await this.search({
+            text: input.text,
+            scopes,
+            topK: input.topK ?? 20,
+            includeSuperseded: true,
+            includeExpired: true,
+            rewrite: false,
+            rerank: false,
+            includeDormant: true,
+            includeTombstoned: true,
+            shaping: false,
+            vector,
+            touch: false,
+            explain: true,
+            diagnostics,
+        } as MemoryQuery & {
+            vector: boolean;
+            touch: boolean;
+            includeSuperseded: boolean;
+            includeExpired: boolean;
+            includeDormant: boolean;
+            includeTombstoned: boolean;
+            shaping: boolean;
+            explain: boolean;
+            diagnostics: SearchDiagnostics;
+        });
+        const vectorRan = vector && this.embed.isHealthy;
+        return {
+            hits,
+            mode: vectorRan ? 'vector' : 'lexical',
+            ...(vectorRan ? {} : { reason: !configured ? 'vector-disabled' as const : total === 0 ? 'no-records' as const : embedded === 0 ? 'no-vectors' as const : 'embed-failed' as const }),
+            embedded,
+            total,
+            diagnostics,
+        };
+    }
+    private findById(id: string): MemoryRecord | undefined {
+        for (const s of this.store.allScopes()) {
+            const r = s.records.get(id);
+            if (r)
+                return r;
+        }
+        return undefined;
+    }
+    async forget(input: {
+        id?: string;
+        query?: string;
+        scope?: MemoryScope;
+        scopes?: MemoryScope[];
+        agent?: unknown;
+        visibilityApproved?: boolean;
+    }): Promise<{
+        removed: number;
+        ids: string[];
+    }> {
+        const guardAgent = input.agent;
+        const approved = input.visibilityApproved === true;
+        const operable = (scope: MemoryScope): boolean => guardAgent === undefined || approved || this.isScopeOperable(guardAgent, scope);
+        const ids: string[] = [];
+        const removedByScope: {
+            scope: string;
+            ids: string[];
+        }[] = [];
+        if (input.id) {
+            const located = this.store.scopeOf(input.id);
+            if (located !== undefined && operable(located.store.scope)) {
+                const t = tombstone(this.store, input.id, { days: this.cfg.cognitive.tombstoneDays, reason: 'forget' });
+                if (t.ok && t.reason !== 'already-tombstoned') {
+                    ids.push(input.id);
+                    removedByScope.push({ scope: located.store.scope, ids: [input.id] });
+                    this.ledger.append('forget', input.id, located.store.scope);
+                }
+            }
+            if (ids.length === 0)
+                throw memoryError('RECORD_NOT_FOUND', `id ${input.id} not found`);
+        }
+        else if (input.query) {
+            const targets = (input.scope !== undefined
+                ? [input.scope]
+                : (input.scopes ?? []).length > 0
+                    ? input.scopes!
+                    : [this.defaultProjectScope]).map((scope) => this.canonicalScope(scope));
+            const seen = new Set<MemoryScope>();
+            for (const scope of targets) {
+                if (seen.has(scope))
+                    continue;
+                seen.add(scope);
+                if (!operable(scope))
+                    continue;
+                const store = this.store.peek(scope);
+                if (!store)
+                    continue;
+                const hit = this.store.findIdsByQuery(scope, input.query);
+                const removedHere: string[] = [];
+                for (const id of hit) {
+                    const rec = store.records.get(id);
+                    if (rec === undefined || isTombstonedRecord(rec))
+                        continue;
+                    const t = tombstone(this.store, id, { days: this.cfg.cognitive.tombstoneDays, reason: 'forget' });
+                    if (t.ok) {
+                        removedHere.push(id);
+                        this.ledger.append('forget', id, scope);
+                    }
+                }
+                if (removedHere.length > 0) {
+                    ids.push(...removedHere);
+                    removedByScope.push({ scope, ids: removedHere });
+                }
+            }
+            if (ids.length === 0)
+                throw memoryError('RECORD_NOT_FOUND', `no record matching query in ${targets.join(', ')}`);
+        }
+        else {
+            throw memoryError('RECORD_NOT_FOUND', 'forget requires id or query');
+        }
+        for (const group of removedByScope)
+            this.events.forgotten(group);
+        this.associations.forget(ids);
+        this.store.scheduleFlush();
+        return { removed: ids.length, ids };
+    }
+    restoreRecord(id: string, opts: {
+        force?: boolean;
+    } = {}): {
+        restored: boolean;
+        reason?: string;
+    } {
+        const result = restoreTombstoned(this.store, id, opts.force === true ? { force: true } : {});
+        if (result.ok) {
+            this.ledger.append('restore', id);
+            this.store.scheduleFlush();
+        }
+        return { restored: result.ok, ...(result.reason !== undefined ? { reason: result.reason } : {}) };
+    }
+    restoreValidity(id: string): {
+        restored: boolean;
+        reason?: string;
+    } {
+        const located = this.store.scopeOf(id);
+        if (located === undefined)
+            return { restored: false, reason: 'not-found' };
+        const record = located.record as MemoryRecord & {
+            validUntil?: number;
+            conflictWith?: string[];
+            conflictConfidence?: number;
+            dormantAt?: number;
+            restoredAt?: number;
+            candidate?: boolean;
+        };
+        const now = Date.now();
+        // Do not report success when another lifecycle state keeps the record hidden.
+        if (isTombstonedRecord(record))
+            return { restored: false, reason: 'tombstoned' };
+        if (isQuarantinedRecord(record))
+            return { restored: false, reason: 'quarantined' };
+        if (record.candidate === true)
+            return { restored: false, reason: 'candidate' };
+        if (record.expiredAt !== undefined && record.expiredAt < now)
+            return { restored: false, reason: 'expired' };
+        if (this.supersededIds([located.store.scope]).includes(id))
+            return { restored: false, reason: 'superseded' };
+        const hasValidity = typeof record.validUntil === 'number';
+        const hasConflict = Array.isArray(record.conflictWith) && record.conflictWith.length > 0;
+        const hasDormant = typeof record.dormantAt === 'number';
+        if (!hasValidity && !hasConflict && !hasDormant)
+            return { restored: false, reason: 'not-invalidated' };
+        const next = { ...record };
+        delete next.validUntil;
+        delete next.conflictWith;
+        delete next.conflictConfidence;
+        delete next.dormantAt;
+        delete (next as MemoryRecord & {
+            dormantReason?: string;
+        }).dormantReason;
+        next.restoredAt = now;
+        located.store.insert(next);
+        this.ledger.append('restore', id, located.store.scope);
+        this.store.scheduleFlush();
+        return { restored: true };
+    }
+    private analysisRepoInstance: AnalysisRepository | null = null;
+    private analysisTask: AnalysisTask | null = null;
+    private analysisPauseRequested = false;
+    private get analysisRepo(): AnalysisRepository {
+        if (this.analysisRepoInstance === null)
+            this.analysisRepoInstance = new AnalysisRepository(this.cfg.storeDir);
+        return this.analysisRepoInstance;
+    }
+    private get analysisSnapshotPath(): string {
+        return join(this.cfg.storeDir, 'analysis', 'snapshot.json');
+    }
+    private readAnalysisSnapshot(): {
+        clusters: KnowledgeCluster[];
+        evolution: unknown[];
+        paths: ReasoningPath[];
+        stats?: unknown;
+        version?: string;
+        analyzedAt?: number;
+        engine?: string;
+        fullAt?: number;
+        mode?: string;
+    } {
+        try {
+            const raw = JSON.parse(readFileSync(this.analysisSnapshotPath, 'utf8')) as Record<string, unknown>;
+            return {
+                clusters: Array.isArray(raw.clusters) ? raw.clusters as KnowledgeCluster[] : [],
+                evolution: Array.isArray(raw.evolution) ? raw.evolution : [],
+                paths: Array.isArray(raw.paths) ? raw.paths as ReasoningPath[] : [],
+                stats: raw.stats,
+                ...(typeof raw.version === 'string' ? { version: raw.version } : {}),
+                ...(typeof raw.analyzedAt === 'number' ? { analyzedAt: raw.analyzedAt } : {}),
+                ...(typeof raw.engine === 'string' ? { engine: raw.engine } : {}),
+                ...(typeof raw.fullAt === 'number' ? { fullAt: raw.fullAt } : {}),
+                ...(typeof raw.mode === 'string' ? { mode: raw.mode } : {}),
+            };
+        }
+        catch {
+            return { clusters: [], evolution: [], paths: [] };
+        }
+    }
+    private writeAnalysisSnapshot(value: Record<string, unknown>): void {
+        try {
+            mkdirSync(dirname(this.analysisSnapshotPath), { recursive: true });
+            const tmp = `${this.analysisSnapshotPath}.tmp-${process.pid}`;
+            writeFileSync(tmp, JSON.stringify(value), 'utf8');
+            renameSync(tmp, this.analysisSnapshotPath);
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+    }
+    private collectAnalysisMemories(scopes?: string[]): {
+        memories: AnalysisMemory[];
+        vectors: Map<string, Float32Array>;
+    } {
+        this.discoverScopes();
+        const wanted = scopes !== undefined && scopes.length > 0
+            ? scopes.map((scope) => this.canonicalScope(scope as MemoryScope))
+            : undefined;
+        const memories: AnalysisMemory[] = [];
+        const vectors = new Map<string, Float32Array>();
+        for (const scopeStore of this.store.allScopes()) {
+            if (wanted !== undefined && !wanted.includes(scopeStore.scope))
+                continue;
+            for (const rec of scopeStore.records.values()) {
+                const extra = rec as MemoryRecord & {
+                    source?: {
+                        origin?: string;
+                    };
+                    supersedes?: string;
+                    validUntil?: number;
+                    expiredAt?: number;
+                    tombstonedAt?: number;
+                };
+                memories.push({
+                    id: rec.id,
+                    scope: rec.scope,
+                    kind: rec.kind,
+                    content: rec.content,
+                    tags: rec.tags ?? [],
+                    createdAt: rec.createdAt,
+                    updatedAt: rec.updatedAt,
+                    importance: rec.importance,
+                    ...(extra.source?.origin !== undefined ? { sourceOrigin: extra.source.origin } : {}),
+                    ...(extra.supersedes !== undefined ? { supersedes: extra.supersedes } : {}),
+                    ...(extra.validUntil !== undefined ? { validUntil: extra.validUntil } : {}),
+                    ...(extra.expiredAt !== undefined ? { expiredAt: extra.expiredAt } : {}),
+                    ...(extra.tombstonedAt !== undefined ? { tombstonedAt: extra.tombstonedAt } : {}),
+                });
+                const vec = scopeStore.vectors.get(rec.id);
+                if (vec !== undefined)
+                    vectors.set(rec.id, vec);
+            }
+        }
+        return { memories, vectors };
+    }
+    analysisOverview(): {
+        analyzedMemories: number;
+        totalMemories: number;
+        relations: number;
+        suggested: number;
+        confirmed: number;
+        conflictsPending: number;
+        clusters: number;
+        lastAnalyzedAt?: number;
+        analysisVersion: string;
+        running: AnalysisTask | null;
+    } {
+        const repo = this.analysisRepo;
+        const { memories } = this.collectAnalysisMemories();
+        const before = repo.loadState();
+        if (this.cfg.analysis.auto && !this.analysisBusy() && this.analysisStale(before, memories))
+            void this.analysisRun({ mode: this.analysisNeedsFull(before) ? 'full' : 'incremental' }).catch(() => { });
+        const state = repo.loadState();
+        const relations = repo.listRelations();
+        const conflicts = repo.listConflicts();
+        const snapshot = this.readAnalysisSnapshot();
+        let analyzedMemories = 0;
+        for (const memory of memories) {
+            if (state.fingerprints[memory.id] === memoryFingerprint(memory.content, memory.updatedAt))
+                analyzedMemories += 1;
+        }
+        return {
+            analyzedMemories,
+            totalMemories: memories.length,
+            relations: relations.filter((item) => item.status === 'confirmed' || item.status === 'suggested').length,
+            suggested: relations.filter((item) => item.status === 'suggested').length,
+            confirmed: relations.filter((item) => item.status === 'confirmed').length,
+            conflictsPending: conflicts.filter((item) => item.status === 'new' || item.status === 'pending_review').length,
+            clusters: snapshot.clusters.length,
+            ...(state.lastAnalyzedAt !== undefined ? { lastAnalyzedAt: state.lastAnalyzedAt } : {}),
+            analysisVersion: state.lastAnalyzedAt !== undefined ? String(state.version ?? snapshot.version ?? '1') : '—',
+            running: this.analysisTask !== null && (this.analysisTask.status === 'running' || this.analysisTask.status === 'queued') ? this.analysisTask : null,
+        };
+    }
+    private analysisBusy(): boolean {
+        const task = this.analysisTask;
+        return task !== null && (task.status === 'running' || task.status === 'queued');
+    }
+    private analysisStale(state: AnalysisState, memories: readonly AnalysisMemory[]): boolean {
+        if (state.lastAnalyzedAt === undefined || this.analysisNeedsFull(state))
+            return memories.length > 0;
+        for (const memory of memories) {
+            if (state.fingerprints[memory.id] !== memoryFingerprint(memory.content, memory.updatedAt))
+                return true;
+        }
+        const currentIds = new Set(memories.map((memory) => memory.id));
+        for (const id of Object.keys(state.fingerprints)) {
+            if (!currentIds.has(id))
+                return true;
+        }
+        return false;
+    }
+    private analysisNeedsFull(state: AnalysisState): boolean {
+        if (state.lastAnalyzedAt === undefined)
+            return true;
+        const snapshot = this.readAnalysisSnapshot();
+        if (snapshot.engine !== ANALYSIS_ENGINE_VERSION)
+            return true;
+        if (typeof snapshot.fullAt !== 'number' || !Number.isFinite(snapshot.fullAt))
+            return true;
+        return Date.now() - snapshot.fullAt > 24 * 3600000;
+    }
+    private analysisRunnerUsed: 'worker' | 'inline' | null = null;
+    private persistAttachments(raw: unknown): AttachmentRecord[] {
+        if (!Array.isArray(raw))
+            throw memoryError('ATTACHMENT_INVALID', 'attachments 需要数组');
+        if (raw.length > ATTACHMENT_LIMIT)
+            throw memoryError('ATTACHMENT_LIMIT', `一条记忆最多 ${ATTACHMENT_LIMIT} 个附件`);
+        const dir = join(this.cfg.storeDir, 'attachments');
+        const out: AttachmentRecord[] = [];
+        for (const item of raw) {
+            if (item === null || typeof item !== 'object')
+                throw memoryError('ATTACHMENT_INVALID', '附件格式不对');
+            const entry = item as {
+                path?: unknown;
+                dataUrl?: unknown;
+                base64?: unknown;
+                mime?: unknown;
+                name?: unknown;
+                caption?: unknown;
+            };
+            let bytes: Uint8Array;
+            let declaredMime: string | undefined;
+            let name: string | undefined;
+            if (typeof entry.path === 'string' && entry.path.trim() !== '') {
+                const filePath = resolve(entry.path.trim());
+                if (!existsSync(filePath) || !statSync(filePath).isFile())
+                    throw memoryError('ATTACHMENT_NOT_FOUND', `附件文件不存在：${entry.path}`);
+                if (statSync(filePath).size > ATTACHMENT_MAX_BYTES)
+                    throw memoryError('ATTACHMENT_TOO_LARGE', `附件超过 ${ATTACHMENT_MAX_BYTES} 字节：${entry.path}`);
+                bytes = readFileSync(filePath);
+                name = basename(filePath);
+            }
+            else {
+                const dataRaw = typeof entry.dataUrl === 'string' ? entry.dataUrl : typeof entry.base64 === 'string' ? entry.base64 : undefined;
+                if (dataRaw === undefined || dataRaw.trim() === '')
+                    throw memoryError('ATTACHMENT_INVALID', '附件需要 path 或 dataUrl/base64');
+                let encoded = dataRaw.trim();
+                const header = /^data:([^;,]+)?;base64,/.exec(encoded);
+                if (header !== null) {
+                    declaredMime = header[1];
+                    encoded = encoded.slice(header[0].length);
+                }
+                if (typeof entry.mime === 'string' && entry.mime.trim() !== '')
+                    declaredMime = entry.mime.trim().toLowerCase();
+                bytes = Buffer.from(encoded, 'base64');
+                if (bytes.length === 0)
+                    throw memoryError('ATTACHMENT_INVALID', '附件内容为空');
+                if (bytes.length > ATTACHMENT_MAX_BYTES)
+                    throw memoryError('ATTACHMENT_TOO_LARGE', `附件超过 ${ATTACHMENT_MAX_BYTES} 字节`);
+                if (typeof entry.name === 'string' && entry.name.trim() !== '')
+                    name = basename(entry.name.trim()).slice(0, 120);
+            }
+            const sniffed = sniffAttachmentMime(bytes);
+            const mime = sniffed !== undefined
+                ? sniffed
+                : declaredMime !== undefined && ATTACHMENT_MIME_EXT[declaredMime] !== undefined ? declaredMime : undefined;
+            if (mime === undefined)
+                throw memoryError('ATTACHMENT_UNSUPPORTED', '只支持图片（png/jpg/webp/gif）与 pdf 附件');
+            const sha256 = createHash('sha256').update(bytes).digest('hex');
+            const ext = ATTACHMENT_MIME_EXT[mime];
+            mkdirSync(dir, { recursive: true });
+            const file = join(dir, `${sha256}${ext}`);
+            if (!existsSync(file))
+                writeFileSync(file, bytes);
+            out.push({
+                id: sha256,
+                sha256,
+                mime,
+                bytes: bytes.length,
+                ...(name !== undefined && name !== '' ? { name } : {}),
+                ...(typeof entry.caption === 'string' && entry.caption.trim() !== '' ? { caption: entry.caption.trim().slice(0, 500) } : {}),
+                createdAt: Date.now(),
+            });
+        }
+        return out;
+    }
+    readAttachment(sha256: string): {
+        bytes: Uint8Array;
+        mime: string;
+        name: string;
+    } | undefined {
+        if (!/^[a-f0-9]{64}$/.test(sha256))
+            return undefined;
+        const dir = join(this.cfg.storeDir, 'attachments');
+        if (!existsSync(dir))
+            return undefined;
+        for (const name of readdirSync(dir)) {
+            if (!name.startsWith(`${sha256}.`))
+                continue;
+            const ext = name.slice(sha256.length);
+            const mime = Object.entries(ATTACHMENT_MIME_EXT).find(([, value]) => value === ext)?.[0];
+            if (mime === undefined)
+                continue;
+            try {
+                return { bytes: readFileSync(join(dir, name)), mime, name };
+            }
+            catch {
+                return undefined;
+            }
+        }
+        return undefined;
+    }
+    private collectGarbageAttachments(): number {
+        const dir = join(this.cfg.storeDir, 'attachments');
+        if (!existsSync(dir))
+            return 0;
+        const referenced = new Set<string>();
+        for (const scopeStore of this.store.allScopes()) {
+            for (const record of scopeStore.records.values()) {
+                const items = (record as MemoryRecord & {
+                    attachments?: unknown;
+                }).attachments;
+                if (!Array.isArray(items))
+                    continue;
+                for (const item of items) {
+                    if (item !== null && typeof item === 'object' && typeof (item as {
+                        sha256?: unknown;
+                    }).sha256 === 'string')
+                        referenced.add((item as {
+                            sha256: string;
+                        }).sha256);
+                }
+            }
+        }
+        let removed = 0;
+        for (const name of readdirSync(dir)) {
+            const sha = name.split('.')[0] ?? '';
+            if (referenced.has(sha))
+                continue;
+            try {
+                rmSync(join(dir, name), { force: true });
+                removed += 1;
+            }
+            catch (error) {
+                noteError('source/memory-local/src/index.ts:attachment-gc', error);
+            }
+        }
+        return removed;
+    }
+    attachmentFilePath(sha256: string): string | undefined {
+        const found = this.readAttachment(sha256);
+        return found === undefined ? undefined : join(this.cfg.storeDir, 'attachments', found.name);
+    }
+    analysisRunner(): 'worker' | 'inline' | null {
+        return this.analysisRunnerUsed;
+    }
+    analysisAutoTick(): {
+        running: boolean;
+    } {
+        if (!this.cfg.analysis.auto)
+            return { running: false };
+        if (this.analysisBusy())
+            return { running: true };
+        const repo = this.analysisRepo;
+        const state = repo.loadState();
+        const { memories } = this.collectAnalysisMemories();
+        if (!this.analysisStale(state, memories))
+            return { running: false };
+        try {
+            void this.analysisRun({ mode: this.analysisNeedsFull(state) ? 'full' : 'incremental' }).catch(() => { });
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:analysis-auto', error); }
+        return { running: true };
+    }
+    private autoAdjudicateAnalysisRelations(relations: readonly RelationRecord[], now: number): RelationRecord[] {
+        const threshold = this.cfg.analysis.autoConfirmThreshold;
+        const ignoreBelow = this.cfg.analysis.autoIgnoreBelow >= threshold
+            ? Math.max(0, threshold - 0.2)
+            : this.cfg.analysis.autoIgnoreBelow;
+        return relations.map((relation) => {
+            if (relation.status !== 'suggested')
+                return relation;
+            if (relation.confidenceScore >= threshold)
+                return { ...relation, status: 'confirmed', updatedAt: now, note: relation.note ?? 'auto-confirmed' };
+            if (relation.confidenceScore < ignoreBelow)
+                return { ...relation, status: 'ignored', updatedAt: now, note: relation.note ?? 'auto-ignored' };
+            return relation;
+        });
+    }
+    private async autoAdjudicateAnalysisConflicts(conflicts: readonly ConflictRecord[], now: number): Promise<ConflictRecord[]> {
+        const floor = this.cfg.analysis.conflictMinSimilarity;
+        const minConfidence = this.injectSettings().autoAdjudicate.minConfidence;
+        const out: ConflictRecord[] = [];
+        for (const conflict of conflicts) {
+            const similarity = typeof conflict.similarity === 'number' && Number.isFinite(conflict.similarity) ? conflict.similarity : 0;
+            if (similarity < floor) {
+                out.push({
+                    ...conflict,
+                    status: 'ignored',
+                    updatedAt: conflict.status === 'new' || conflict.status === 'pending_review' ? now : conflict.updatedAt,
+                    note: conflict.note ?? 'low-similarity',
+                    resolution: { decision: 'low-similarity', decidedAt: now, applied: false },
+                });
+                continue;
+            }
+            if (conflict.status !== 'new' && conflict.status !== 'pending_review') {
+                out.push(conflict);
+                continue;
+            }
+            const oldRec = this.store.scopeOf(conflict.oldMemoryId)?.record;
+            const newRec = this.store.scopeOf(conflict.newMemoryId)?.record;
+            if (oldRec === undefined || newRec === undefined) {
+                out.push({ ...conflict, status: 'ignored', updatedAt: now, resolution: { decision: 'missing-record', decidedAt: now, applied: false } });
+                continue;
+            }
+            const newer = oldRec.updatedAt >= newRec.updatedAt ? oldRec : newRec;
+            const older = newer === oldRec ? newRec : oldRec;
+            try {
+                let decision = resolveConflict({
+                    newer,
+                    older,
+                    evidence: { similarity: conflict.similarity, contradiction: conflict.contradiction },
+                    options: this.conflictResolveOptions(),
+                });
+                if (this.cfg.analysis.conflictLlmReview && this.cfg.llm.enabled && this.llmInvoke !== null
+                    && (decision.action === 'merge' || decision.action === 'invalidate-old')) {
+                    const verdict = await this.askLlmForConflictDecision(newer, older, decision);
+                    decision = verdict.decision ?? { ...decision, action: 'keep-both', confidence: 0, reason: 'llm-review-declined' };
+                }
+                let applied = false;
+                let appliedReason = decision.action === 'keep-both' ? 'keep-both' : 'not-applied';
+                if ((decision.action === 'invalidate-old' || decision.action === 'merge') && decision.confidence >= minConfidence) {
+                    const result = applyConflictResolution(this.store, decision);
+                    applied = result.applied;
+                    appliedReason = result.reason;
+                    if (applied) {
+                        for (const id of [newer.id, older.id]) {
+                            const located = this.store.scopeOf(id);
+                            if (located !== undefined) {
+                                clearConflict(located.record);
+                                located.store.insert(located.record);
+                            }
+                        }
+                        this.store.scheduleFlush();
+                    }
+                }
+                out.push({
+                    ...conflict,
+                    status: 'resolved',
+                    updatedAt: now,
+                    resolution: { decision: decision.action, reason: decision.reason, confidence: decision.confidence, decidedAt: now, applied, appliedReason },
+                });
+            }
+            catch (error) {
+                noteError('source/memory-local/src/index.ts:analysis-conflict', error);
+                out.push({ ...conflict, status: 'resolved', updatedAt: now, resolution: { decision: 'error', decidedAt: now, applied: false } });
+            }
+        }
+        return out;
+    }
+    analysisLatestTask(): AnalysisTask | null {
+        return this.analysisTask ?? this.analysisRepo.listTasks(1)[0] ?? null;
+    }
+    analysisHistory(input: {
+        limit?: number;
+    } = {}): AnalysisTask[] {
+        const limit = Math.max(1, Math.min(500, Math.floor(Number(input.limit) || 20)));
+        const rows = this.analysisRepo.listTasks(Math.min(500, limit * 10));
+        const byId = new Map<string, AnalysisTask>();
+        for (const row of rows)
+            byId.set(row.id, row);
+        return [...byId.values()].slice(-limit);
+    }
+    analysisPause(): {
+        paused: boolean;
+    } {
+        this.analysisPauseRequested = true;
+        return { paused: true };
+    }
+    async analysisRun(input: {
+        mode?: AnalysisMode;
+        scopes?: string[];
+        entityTypes?: string[];
+        since?: number;
+        until?: number;
+    } = {}): Promise<AnalysisTask> {
+        const running = this.analysisTask;
+        if (running !== null && (running.status === 'running' || running.status === 'queued')) {
+            throw memoryError('ANALYSIS_BUSY', '已有分析任务在运行，请等待完成或暂停。');
+        }
+        const mode: AnalysisMode = input.mode === 'incremental' ? 'incremental' : 'full';
+        const task: AnalysisTask = {
+            id: `ana-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            mode,
+            status: 'running',
+            progress: 0,
+            total: 0,
+            analyzed: 0,
+            startedAt: Date.now(),
+            options: {
+                ...(Array.isArray(input.scopes) && input.scopes.length > 0 ? { scopes: input.scopes.map(String) } : {}),
+                ...(Array.isArray(input.entityTypes) && input.entityTypes.length > 0 ? { entityTypes: input.entityTypes.map(String) } : {}),
+                ...(typeof input.since === 'number' ? { since: input.since } : {}),
+                ...(typeof input.until === 'number' ? { until: input.until } : {}),
+            },
+        };
+        this.analysisPauseRequested = false;
+        this.analysisTask = task;
+        this.analysisRepo.appendTask({ ...task });
+        const startTimer = setTimeout(() => {
+            void this.executeAnalysis(task, input).catch(() => { });
+        }, 0);
+        startTimer.unref?.();
+        return task;
+    }
+    private async executeAnalysis(task: AnalysisTask, input: {
+        scopes?: string[];
+        entityTypes?: string[];
+        since?: number;
+        until?: number;
+    }): Promise<void> {
+        const repo = this.analysisRepo;
+        const finish = (patch: Partial<AnalysisTask>): AnalysisTask => {
+            const next = { ...task, ...patch };
+            this.analysisTask = next;
+            repo.appendTask(next);
+            return next;
+        };
+        try {
+            const { memories, vectors } = this.collectAnalysisMemories(input.scopes);
+            task.total = memories.length;
+            task.progress = 0.05;
+            repo.appendTask({ ...task });
+            const state = repo.loadState();
+            const analysisInput = {
+                memories,
+                vectors,
+                previousFingerprints: task.mode === 'incremental' ? state.fingerprints : undefined,
+                existingRelations: repo.listRelations(),
+                existingConflicts: repo.listConflicts(),
+                options: {
+                    mode: task.mode,
+                    ...(input.entityTypes !== undefined ? { entityTypes: input.entityTypes } : {}),
+                    ...(input.since !== undefined ? { since: input.since } : {}),
+                    ...(input.until !== undefined ? { until: input.until } : {}),
+                    conflictMinSimilarity: this.cfg.analysis.conflictMinSimilarity,
+                    analysisVersion: '1',
+                },
+            };
+            let result: AnalysisResult;
+            try {
+                result = await analyzeMemoriesInWorker(analysisInput, { timeoutMs: 300000 });
+                this.analysisRunnerUsed = 'worker';
+            }
+            catch (error) {
+                noteError('source/memory-local/src/index.ts:analysis-worker', error);
+                result = await analyzeMemories(analysisInput);
+                this.analysisRunnerUsed = 'inline';
+            }
+            task.progress = 0.9;
+            const adjudicatedAt = Date.now();
+            let mergedRelations = mergeAnalysisRelations(repo.listRelations(), result.relations, result.preservedRelations, task.mode);
+            let mergedConflicts = mergeAnalysisConflicts(repo.listConflicts(), result.conflicts, result.preservedConflicts, this.cfg.analysis.maxConflicts);
+            if (this.cfg.analysis.autoAdjudicate) {
+                mergedRelations = this.autoAdjudicateAnalysisRelations(mergedRelations, adjudicatedAt);
+                mergedConflicts = await this.autoAdjudicateAnalysisConflicts(mergedConflicts, adjudicatedAt);
+            }
+            repo.saveRelations(mergedRelations);
+            repo.saveConflicts(mergedConflicts);
+            const nextState: AnalysisState = {
+                version: 1,
+                fingerprints: result.fingerprints,
+                lastAnalyzedAt: Date.now(),
+            };
+            repo.saveState(nextState);
+            const previousSnapshot = this.readAnalysisSnapshot();
+            const incrementalSnapshot = task.mode === 'incremental';
+            const snapshotClusters = incrementalSnapshot ? previousSnapshot.clusters : result.clusters;
+            const snapshotPaths = incrementalSnapshot ? previousSnapshot.paths : result.paths;
+            const snapshotEvolution = incrementalSnapshot ? previousSnapshot.evolution : result.evolution;
+            const fullAt = incrementalSnapshot ? previousSnapshot.fullAt : Date.now();
+            this.writeAnalysisSnapshot({
+                version: '1',
+                engine: ANALYSIS_ENGINE_VERSION,
+                analyzedAt: nextState.lastAnalyzedAt,
+                mode: task.mode,
+                ...(typeof fullAt === 'number' ? { fullAt } : {}),
+                stats: {
+                    ...result.stats,
+                    clusters: snapshotClusters.length,
+                    paths: snapshotPaths.length,
+                    evolution: snapshotEvolution.length,
+                },
+                clusters: snapshotClusters,
+                evolution: snapshotEvolution,
+                paths: snapshotPaths,
+            });
+            finish({
+                status: this.analysisPauseRequested ? 'paused' : 'done',
+                progress: 1,
+                analyzed: result.stats.analyzed,
+                finishedAt: Date.now(),
+            });
+        }
+        catch (error) {
+            finish({ status: 'failed', error: String((error as Error)?.message ?? error), finishedAt: Date.now() });
+        }
+    }
+    analysisRelations(input: {
+        status?: string;
+        limit?: number;
+    } = {}): RelationRecord[] {
+        const limit = Math.max(1, Math.min(500, Math.floor(Number(input.limit) || 200)));
+        const status = typeof input.status === 'string' && input.status !== '' ? input.status : undefined;
+        return this.analysisRepo.listRelations()
+            .filter((item) => status === undefined || item.status === status)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .slice(0, limit);
+    }
+    analysisRelationAction(input: {
+        id: string;
+        action: string;
+        relationshipType?: string;
+        note?: string;
+    }): RelationRecord {
+        const repo = this.analysisRepo;
+        const relations = repo.listRelations();
+        const index = relations.findIndex((item) => item.id === input.id);
+        if (index < 0)
+            throw memoryError('RELATION_NOT_FOUND', `关系 ${input.id} 不存在`);
+        const current = relations[index]!;
+        const statusMap: Record<string, RelationStatus> = { confirm: 'confirmed', reject: 'rejected', ignore: 'ignored', reopen: 'suggested', pending: 'pending_review' };
+        const status = statusMap[input.action];
+        if (status === undefined)
+            throw memoryError('RELATION_ACTION_INVALID', `不支持的关系操作：${input.action}`);
+        const relationshipType = typeof input.relationshipType === 'string' && input.relationshipType !== ''
+            ? input.relationshipType as RelationType
+            : current.relationshipType;
+        const next: RelationRecord = {
+            ...current,
+            status,
+            relationshipType,
+            ...(typeof input.note === 'string' ? { note: input.note } : {}),
+            updatedAt: Date.now(),
+        };
+        relations[index] = next;
+        repo.saveRelations(relations);
+        return next;
+    }
+    analysisCreateRelation(input: {
+        sourceEntityId: string;
+        targetEntityId: string;
+        relationshipType?: string;
+        evidenceText?: string;
+        sourceMemoryIds?: string[];
+    }): RelationRecord {
+        if (typeof input.sourceEntityId !== 'string' || input.sourceEntityId === '' || typeof input.targetEntityId !== 'string' || input.targetEntityId === '') {
+            throw memoryError('RELATION_INPUT_INVALID', 'sourceEntityId / targetEntityId 必填');
+        }
+        const repo = this.analysisRepo;
+        const relations = repo.listRelations();
+        const type = (input.relationshipType ?? 'manual') as RelationType;
+        const existing = relations.find((item) => ((item.sourceEntityId === input.sourceEntityId && item.targetEntityId === input.targetEntityId)
+            || (item.sourceEntityId === input.targetEntityId && item.targetEntityId === input.sourceEntityId)) && item.relationshipType === type);
+        if (existing !== undefined)
+            throw memoryError('RELATION_EXISTS', '这两个实体之间已存在同类型关系');
+        const now = Date.now();
+        const record: RelationRecord = {
+            id: `rel-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            sourceEntityId: input.sourceEntityId,
+            targetEntityId: input.targetEntityId,
+            relationshipType: type,
+            status: 'confirmed',
+            confidenceScore: type === 'manual' ? 1 : 0.8,
+            strength: type === 'manual' ? 'strong' : 'medium',
+            evidence: [{ kind: type === 'reasoning' ? 'reasoning' : 'manual', text: input.evidenceText ?? '用户手动建立的关系', memoryIds: Array.isArray(input.sourceMemoryIds) ? input.sourceMemoryIds.map(String) : [] }],
+            sourceMemoryIds: Array.isArray(input.sourceMemoryIds) ? input.sourceMemoryIds.map(String) : [],
+            inferred: type === 'reasoning',
+            analysisVersion: '1',
+            createdAt: now,
+            updatedAt: now,
+        };
+        relations.push(record);
+        repo.saveRelations(relations);
+        return record;
+    }
+    analysisConflicts(input: {
+        status?: string;
+        limit?: number;
+    } = {}): ConflictRecord[] {
+        const limit = Math.max(1, Math.min(500, Math.floor(Number(input.limit) || 200)));
+        const status = typeof input.status === 'string' && input.status !== '' ? input.status : undefined;
+        return this.analysisRepo.listConflicts()
+            .filter((item) => status === undefined || item.status === status)
+            .sort((a, b) => b.createdAt - a.createdAt)
+            .slice(0, limit);
+    }
+    analysisConflictAction(input: {
+        id: string;
+        action: string;
+        resolution?: unknown;
+    }): ConflictRecord {
+        const repo = this.analysisRepo;
+        const conflicts = repo.listConflicts();
+        const index = conflicts.findIndex((item) => item.id === input.id);
+        if (index < 0)
+            throw memoryError('CONFLICT_NOT_FOUND', `冲突 ${input.id} 不存在`);
+        const statusMap: Record<string, ConflictRecord['status']> = { confirmed: 'confirmed', resolved: 'resolved', ignored: 'ignored', pending: 'pending_review' };
+        const status = statusMap[input.action];
+        if (status === undefined)
+            throw memoryError('CONFLICT_ACTION_INVALID', `不支持的冲突操作：${input.action}`);
+        const current = conflicts[index]!;
+        const next: ConflictRecord = {
+            ...current,
+            status,
+            updatedAt: Date.now(),
+            ...(status === 'resolved' ? { resolution: { action: 'resolved', note: typeof input.resolution === 'string' ? input.resolution : undefined, decidedAt: Date.now() } } : {}),
+        };
+        conflicts[index] = next;
+        repo.saveConflicts(conflicts);
+        return next;
+    }
+    analysisClusters(): KnowledgeCluster[] {
+        return this.readAnalysisSnapshot().clusters;
+    }
+    analysisEvolution(input: {
+        entity?: string;
+        limit?: number;
+    } = {}): unknown[] {
+        const limit = Math.max(1, Math.min(500, Math.floor(Number(input.limit) || 200)));
+        const tracks = this.readAnalysisSnapshot().evolution as Array<{
+            entityId?: string;
+        }>;
+        const entity = typeof input.entity === 'string' && input.entity !== '' ? input.entity : undefined;
+        return tracks.filter((track) => entity === undefined || track.entityId === entity).slice(0, limit);
+    }
+    analysisPaths(input: {
+        from: string;
+        to: string;
+        maxHops?: number;
+    }): {
+        paths: ReasoningPath[];
+    } {
+        if (typeof input.from !== 'string' || input.from === '' || typeof input.to !== 'string' || input.to === '') {
+            throw memoryError('ANALYSIS_INPUT_INVALID', 'from / to 必填');
+        }
+        const from = input.from, to = input.to;
+        if (from === to)
+            return { paths: [] };
+        const maxHops = Math.max(2, Math.min(3, Math.floor(Number(input.maxHops) || 3)));
+        const graph = this.analysisGraph();
+        const labelOf = new Map(graph.nodes.map((node) => [node.id, node.label]));
+        if (!labelOf.has(from) || !labelOf.has(to))
+            return { paths: [] };
+        const adjacency = new Map<string, Array<{
+            to: string;
+            confidence: number;
+            confirmed: boolean;
+        }>>();
+        for (const edge of graph.edges) {
+            const entry = { to: edge.b, confidence: edge.confidence, confirmed: edge.status === 'confirmed' };
+            const reverse = { to: edge.a, confidence: edge.confidence, confirmed: edge.status === 'confirmed' };
+            if (!adjacency.has(edge.a))
+                adjacency.set(edge.a, []);
+            if (!adjacency.has(edge.b))
+                adjacency.set(edge.b, []);
+            adjacency.get(edge.a)!.push(entry);
+            adjacency.get(edge.b)!.push(reverse);
+        }
+        const found: Array<{
+            ids: string[];
+            confidence: number;
+            confirmed: boolean;
+        }> = [];
+        type Node = {
+            id: string;
+            ids: string[];
+            confidence: number;
+            confirmed: boolean;
+        };
+        let frontier: Node[] = [{ id: from, ids: [from], confidence: 1, confirmed: true }];
+        const seenDepth = new Map<string, number>([[from, 0]]);
+        for (let hop = 1; hop <= maxHops && found.length < 5; hop++) {
+            const next: Node[] = [];
+            for (const node of frontier) {
+                for (const edge of adjacency.get(node.id) ?? []) {
+                    if (node.ids.includes(edge.to))
+                        continue;
+                    const candidate: Node = {
+                        id: edge.to,
+                        ids: [...node.ids, edge.to],
+                        confidence: node.confidence * edge.confidence,
+                        confirmed: node.confirmed && edge.confirmed,
+                    };
+                    if (edge.to === to) {
+                        found.push({ ids: candidate.ids, confidence: candidate.confidence, confirmed: candidate.confirmed });
+                        continue;
+                    }
+                    const previousDepth = seenDepth.get(edge.to);
+                    if (previousDepth !== undefined && previousDepth <= hop)
+                        continue;
+                    seenDepth.set(edge.to, hop);
+                    next.push(candidate);
+                }
+            }
+            frontier = next;
+        }
+        const now = Date.now();
+        return {
+            paths: found.slice(0, 5).map((item) => ({
+                id: `path-${item.ids.join('-')}`,
+                fromEntityId: from,
+                toEntityId: to,
+                path: item.ids,
+                labels: item.ids.map((id) => labelOf.get(id) ?? id),
+                confidence: Math.min(1, item.confidence),
+                inferred: !item.confirmed,
+                relationshipType: 'reasoning',
+                evidence: [{ kind: 'reasoning', text: `多跳路径：${item.ids.map((id) => labelOf.get(id) ?? id).join(' → ')}`, memoryIds: [] }],
+                sourceMemoryIds: [],
+                analysisVersion: '1',
+                createdAt: now,
+                updatedAt: now,
+            })),
+        };
+    }
+    private buildAnalysisGraph(): {
+        nodes: Array<{
+            id: string;
+            label: string;
+            type: string;
+            count: number;
+        }>;
+        edges: Array<{
+            a: string;
+            b: string;
+            weight: number;
+            status: string;
+            type: string;
+            confidence: number;
+            inferred: boolean;
+        }>;
+        generatedAt?: number;
+    } {
+        this.discoverScopes();
+        const now = Date.now();
+        const nodeById = new Map<string, {
+            id: string;
+            label: string;
+            type: string;
+            count: number;
+        }>();
+        const seenMemoryIds = new Set<string>();
+        for (const scopeStore of this.store.allScopes()) {
+            for (const rec of scopeStore.records.values()) {
+                if (!isRecordVisible(rec, { now, includeDormant: true }))
+                    continue;
+                if (seenMemoryIds.has(rec.id))
+                    continue;
+                seenMemoryIds.add(rec.id);
+                for (const entity of extractEntities(rec.content, { tags: rec.tags })) {
+                    const id = entityNodeId(entity.type, entity.normalized);
+                    const node = nodeById.get(id);
+                    if (node === undefined)
+                        nodeById.set(id, { id, label: entity.label, type: entity.type, count: 1 });
+                    else
+                        node.count++;
+                }
+            }
+        }
+        const relations = this.analysisRepo.listRelations().filter((item) => item.status === 'confirmed' || item.status === 'suggested');
+        const degree = new Map<string, number>();
+        for (const relation of relations) {
+            degree.set(relation.sourceEntityId, (degree.get(relation.sourceEntityId) ?? 0) + 1);
+            degree.set(relation.targetEntityId, (degree.get(relation.targetEntityId) ?? 0) + 1);
+        }
+        const connected = [...nodeById.values()].filter((node) => (degree.get(node.id) ?? 0) > 0);
+        const pool = connected.length > 0 ? connected : [...nodeById.values()];
+        const nodes = pool
+            .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0)
+            || b.count - a.count
+            || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            .slice(0, 300);
+        const nodeIds = new Set(nodes.map((node) => node.id));
+        const edges = relations
+            .filter((relation) => nodeIds.has(relation.sourceEntityId) && nodeIds.has(relation.targetEntityId))
+            .map((relation) => ({ a: relation.sourceEntityId, b: relation.targetEntityId, weight: Math.max(1, Math.round(relation.confidenceScore * 10)), status: relation.status, type: relation.relationshipType, confidence: relation.confidenceScore, inferred: relation.inferred }));
+        return { nodes, edges, generatedAt: Date.now() };
+    }
+    analysisGraph(): {
+        nodes: Array<{
+            id: string;
+            label: string;
+            type: string;
+            count: number;
+        }>;
+        edges: Array<{
+            a: string;
+            b: string;
+            weight: number;
+            status: string;
+            type: string;
+            confidence: number;
+            inferred: boolean;
+        }>;
+    } {
+        return this.buildAnalysisGraph();
+    }
+    candidateRecords(): MemoryRecord[] {
+        this.discoverScopes();
+        const out: MemoryRecord[] = [];
+        for (const scopeStore of this.store.allScopes()) {
+            for (const rec of scopeStore.records.values()) {
+                if (isCandidateRecord(rec) && !isTombstonedRecord(rec))
+                    out.push(rec);
+            }
+        }
+        out.sort((a, b) => b.updatedAt - a.updatedAt);
+        return out;
+    }
+    private ensureMetacognitionLoaded(): void {
+        if (this.metacognitionLoaded)
+            return;
+        this.metacognitionLoaded = true;
+        this.calibrationCache = null;
+        const file = join(this.cfg.storeDir, 'metacognition.json');
+        try {
+            if (!existsSync(file))
+                return;
+            const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
+                samples?: unknown;
+            };
+            if (!Array.isArray(parsed.samples))
+                return;
+            this.metacognitionSamples = parsed.samples
+                .filter((sample): sample is MetacognitionSample => sample !== null && typeof sample === 'object'
+                    && typeof (sample as {
+                        confidence?: unknown;
+                    }).confidence === 'number'
+                    && typeof (sample as {
+                        correct?: unknown;
+                    }).correct === 'boolean')
+                .slice(-2000)
+                .map((sample) => ({
+                    confidence: sample.confidence,
+                    correct: sample.correct,
+                    source: typeof sample.source === 'string' ? sample.source : 'unknown',
+                    ...(typeof sample.at === 'number' ? { at: sample.at } : {}),
+                }));
+        }
+        catch {
+            this.metacognitionSamples = [];
+        }
+    }
+    private recordCandidateOutcome(record: MemoryRecord, accepted: boolean): void {
+        this.ensureMetacognitionLoaded();
+        const confidence = typeof (record as {
+            confidence?: unknown;
+        }).confidence === 'number' && Number.isFinite((record as {
+            confidence?: unknown;
+        }).confidence)
+            ? Number((record as {
+                    confidence?: unknown;
+                }).confidence)
+            : 0.5;
+        const trust = (record as {
+            trust?: unknown;
+        }).trust;
+        const source = typeof trust === 'string' && trust.trim() !== ''
+            ? trust.trim()
+            : typeof record.source?.origin === 'string' ? record.source.origin : 'unknown';
+        this.metacognitionSamples.push({
+            confidence: Math.min(1, Math.max(0, confidence)),
+            correct: accepted,
+            source,
+            at: Date.now(),
+        });
+        if (this.metacognitionSamples.length > 2000)
+            this.metacognitionSamples = this.metacognitionSamples.slice(-2000);
+        this.calibrationCache = null;
+        try {
+            mkdirSync(this.cfg.storeDir, { recursive: true });
+            const file = join(this.cfg.storeDir, 'metacognition.json');
+            const tmp = `${file}.${process.pid}.tmp`;
+            writeFileSync(tmp, `${JSON.stringify({ version: 1, samples: this.metacognitionSamples }, null, 2)}\n`, 'utf8');
+            renameSync(tmp, file);
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:metacognition', error); }
+    }
+    private calibration(): CalibrationReport {
+        this.ensureMetacognitionLoaded();
+        if (this.calibrationCache === null)
+            this.calibrationCache = calibrationReport(this.metacognitionSamples);
+        return this.calibrationCache;
+    }
+    metacognitionReport(): CalibrationReport {
+        return this.calibration();
+    }
+    readRuntimeState(key: string): unknown {
+        if (this.runtimeStateCache === null) {
+            this.runtimeStateCache = {};
+            try {
+                const file = join(this.cfg.storeDir, 'runtime-state.json');
+                if (existsSync(file)) {
+                    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+                    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
+                        this.runtimeStateCache = parsed as Record<string, unknown>;
+                }
+            }
+            catch {
+                this.runtimeStateCache = {};
+            }
+        }
+        return this.runtimeStateCache[key];
+    }
+    writeRuntimeState(key: string, value: unknown): void {
+        this.readRuntimeState('');
+        if (value === undefined)
+            delete this.runtimeStateCache![key];
+        else
+            this.runtimeStateCache![key] = value;
+        try {
+            mkdirSync(this.cfg.storeDir, { recursive: true });
+            const file = join(this.cfg.storeDir, 'runtime-state.json');
+            const tmp = `${file}.${process.pid}.tmp`;
+            writeFileSync(tmp, `${JSON.stringify(this.runtimeStateCache, null, 2)}\n`, 'utf8');
+            renameSync(tmp, file);
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:runtime-state', error); }
+    }
+    approveCandidate(id: string): MemoryRecord | undefined {
+        const located = this.store.scopeOf(id);
+        if (located === undefined || (located.record as MemoryRecord & { candidate?: unknown }).candidate !== true)
+            return undefined;
+        const target = located.store.records.get(id);
+        if (target === undefined)
+            return undefined;
+        const reflection = (target as MemoryRecord & { reflection?: { status?: string } }).reflection;
+        if (reflection !== undefined && reflection.status === 'candidate')
+            (target as MemoryRecord & { reflection?: { status?: string } }).reflection = { ...reflection, status: 'adopted' };
+        delete (target as MemoryRecord & { candidate?: boolean }).candidate;
+        this.recordCandidateOutcome(target, true);
+        target.updatedAt = Date.now();
+        located.store.insert(target);
+        this.store.scheduleFlush();
+        this.ledger.append('save', target.id, target.scope);
+        this.events.saved({ scope: target.scope, id: target.id, kind: target.kind, chars: target.content.length, deduped: false });
+        return target;
+    }
+    rejectCandidate(id: string): { removed: number } {
+        const located = this.store.scopeOf(id);
+        if (located === undefined || (located.record as MemoryRecord & { candidate?: unknown }).candidate !== true)
+            return { removed: 0 };
+        const removed = located.store.remove(id) ? 1 : 0;
+        if (removed > 0) {
+            this.recordCandidateOutcome(located.record, false);
+            this.ledger.append('forget', id, located.store.scope);
+            this.events.forgotten({ scope: located.store.scope, ids: [id] });
+            this.associations.forget([id]);
+            this.store.scheduleFlush();
+        }
+        return { removed };
+    }
+    prospectiveRecords(input: {
+        now?: number;
+        horizonMs?: number;
+        scopes?: readonly MemoryScope[];
+        agent?: unknown;
+    } = {}): MemoryRecord[] {
+        const now = input.now ?? Date.now();
+        const horizon = Math.max(0, input.horizonMs ?? 3 * 86400000);
+        this.discoverScopes();
+        const wanted = input.scopes !== undefined ? new Set(input.scopes.map((scope) => this.canonicalScope(scope))) : undefined;
+        const archived = this.archivedScopeKeys();
+        const visibleFilter = input.agent !== undefined ? this.visibilityFilterFor(input.agent) : undefined;
+        const blockedFilter = this.blockFilter({
+            ...(input.agent !== undefined ? { agent: input.agent } : {}),
+            ...(input.scopes !== undefined ? { scopes: [...input.scopes] } : {}),
+        });
+        const out: MemoryRecord[] = [];
+        for (const scopeStore of this.store.allScopes()) {
+            if (wanted !== undefined && !wanted.has(scopeStore.scope))
+                continue;
+            if (archived.has(scopeStore.scope))
+                continue;
+            for (const rec of scopeStore.records.values()) {
+                const due = (rec as MemoryRecord & { dueAt?: unknown }).dueAt;
+                if (typeof due !== 'number' || !Number.isFinite(due) || due > now + horizon)
+                    continue;
+                if (!isRecordVisible(rec, { now }))
+                    continue;
+                if (visibleFilter !== undefined && !visibleFilter(rec.scope, rec.kind))
+                    continue;
+                if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                    continue;
+                out.push(rec);
+            }
+        }
+        out.sort((a, b) => (a as MemoryRecord & { dueAt?: number }).dueAt! - (b as MemoryRecord & { dueAt?: number }).dueAt!);
+        return out;
+    }
+    migratePiiEncryption(options: {
+        dryRun?: boolean;
+    } = {}): {
+        scanned: number;
+        matched: number;
+        wouldTag: number;
+        tagged: number;
+        ids: string[];
+        skipped?: 'encryption_disabled';
+    } {
+        if (!this.cfg.security.encryptSecrets)
+            return { scanned: 0, matched: 0, wouldTag: 0, tagged: 0, ids: [], skipped: 'encryption_disabled' };
+        this.discoverScopes();
+        const dryRun = options.dryRun === true;
+        if (!dryRun && !this.cfg.security.encryptTags.includes('pii'))
+            this.cfg.security.encryptTags.push('pii');
+        let scanned = 0;
+        let matched = 0;
+        const ids: string[] = [];
+        const touchedScopes = new Set<MemoryScope>();
+        for (const scopeStore of this.store.allScopes()) {
+            for (const record of [...scopeStore.records.values()]) {
+                scanned += 1;
+                const text = typeof record.content === 'string' ? record.content : '';
+                if (text === '' || text === '[已加密，缺少密钥]')
+                    continue;
+                const pii = scanMemoryContent(text, { source: { origin: 'explicit' } }).pii;
+                if (pii === undefined || pii.length === 0)
+                    continue;
+                matched += 1;
+                const tags = Array.isArray(record.tags) ? record.tags.map(String) : [];
+                if (tags.includes('pii'))
+                    continue;
+                ids.push(record.id);
+                if (!dryRun) {
+                    scopeStore.insert({ ...record, tags: [...tags, 'pii'] });
+                    touchedScopes.add(record.scope);
+                }
+            }
+        }
+        if (!dryRun) {
+            for (const scope of touchedScopes)
+                this.store.compactScope(scope);
+        }
+        return {
+            scanned, matched,
+            wouldTag: ids.length,
+            tagged: dryRun ? 0 : ids.length,
+            ids: ids.slice(0, 50),
+        };
+    }
+    migrateEncryptionAll(options: {
+        dryRun?: boolean;
+    } = {}): {
+        scopes: number;
+        records: number;
+        rewritten: number;
+        skipped?: 'encryption_disabled' | 'encrypt_all_disabled';
+    } {
+        if (!this.cfg.security.encryptSecrets)
+            return { scopes: 0, records: 0, rewritten: 0, skipped: 'encryption_disabled' };
+        if (!this.cfg.security.encryptAll)
+            return { scopes: 0, records: 0, rewritten: 0, skipped: 'encrypt_all_disabled' };
+        this.discoverScopes();
+        const scopes = this.store.allScopes();
+        let records = 0;
+        for (const scopeStore of scopes)
+            records += scopeStore.records.size;
+        if (options.dryRun !== true) {
+            for (const scopeStore of scopes) {
+                if (scopeStore.records.size > 0)
+                    this.store.compactScope(scopeStore.scope);
+            }
+        }
+        return { scopes: scopes.length, records, rewritten: options.dryRun === true ? 0 : records };
+    }
+    healthReport(): HealthReport {
+        this.discoverScopes();
+        const records: MemoryRecord[] = [];
+        const vectors = new Map<string, Float32Array>();
+        const retired = new Set<string>();
+        for (const scopeStore of this.store.allScopes()) {
+            for (const rec of scopeStore.records.values()) {
+                if (isCandidateRecord(rec))
+                    continue;
+                records.push(rec);
+                if (rec.supersedes !== undefined)
+                    retired.add(rec.supersedes);
+            }
+            for (const [id, vec] of scopeStore.vectors)
+                vectors.set(id, vec);
+        }
+        return computeHealth(records, { vectors, now: Date.now(), excludeFromDuplicates: retired, isMergeable: (a, b) => !hasCriticalDetailConflict(a.content, b.content) });
+    }
+    async qualitySnapshot(options: {
+        limit?: number;
+        now?: number;
+        rerank?: boolean;
+    } = {}): Promise<{
+        sampled: number;
+        recallAt5: number;
+        recallAt10: number;
+        ndcgAt10: number;
+        mrr: number;
+        latencyMs: number;
+        score: number;
+    } | undefined> {
+        this.discoverScopes();
+        const now = options.now ?? Date.now();
+        const records: MemoryRecord[] = [];
+        for (const scopeStore of this.store.allScopes()) {
+            for (const record of scopeStore.records.values()) {
+                if (isCandidateRecord(record) || isTombstonedRecord(record))
+                    continue;
+                records.push(record);
+            }
+        }
+        const limit = Math.max(1, Math.min(30, Math.floor(Number.isFinite(options.limit) ? options.limit as number : 8)));
+        const samples = buildHardReplaySamples(records, {
+            limit,
+            now,
+            styles: ['window', 'chars', 'common2'],
+        });
+        if (samples.length === 0)
+            return undefined;
+        const startedAt = Date.now();
+        try {
+            const report = await evaluateReplay(async (text, scopes) => (await this.search({
+                text,
+                scopes: scopes as never,
+                topK: 10,
+                touch: false,
+                rewrite: false,
+                rerank: options.rerank === true,
+            })).map((hit) => ({ id: hit.record.id })), samples);
+            return {
+                sampled: report.sampled,
+                recallAt5: report.recallAt5,
+                recallAt10: report.recallAt10,
+                ndcgAt10: report.ndcgAt10,
+                mrr: report.mrr,
+                latencyMs: Date.now() - startedAt,
+                score: report.recallAt5 * 0.5 + report.ndcgAt10 * 0.5,
+            };
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:quality', error);
+            return undefined;
+        }
+    }
+    async calibrateAbstention(options: {
+        limit?: number;
+    } = {}): Promise<AbstentionCalibration> {
+        this.discoverScopes();
+        const now = Date.now();
+        const records: MemoryRecord[] = [];
+        for (const scopeStore of this.store.allScopes()) {
+            for (const record of scopeStore.records.values()) {
+                if (isCandidateRecord(record) || isTombstonedRecord(record))
+                    continue;
+                records.push(record);
+            }
+        }
+        const before = { minLexRatio: this.cfg.abstention.minLexRatio, minVector: this.cfg.abstention.minVector };
+        const limit = Math.max(1, Math.min(8, Math.floor(Number.isFinite(options.limit) ? options.limit as number : 3)));
+        const positives = buildHardReplaySamples(records, { limit, now, styles: ['window', 'chars', 'common2'] });
+        const scopesAll = [...new Set(records.map((record) => record.scope))];
+        const probes: Array<{
+            id?: string;
+            query: string;
+            scopes: string[];
+            negative: boolean;
+        }> = positives.map((sample) => ({
+            id: sample.id,
+            query: sample.query,
+            scopes: (sample.scopes ?? [sample.scope]) as string[],
+            negative: false,
+        }));
+        for (const text of NEGATIVE_QUERIES)
+            probes.push({ query: text, scopes: scopesAll, negative: true });
+        if (records.length === 0 || probes.length === 0)
+            return { samples: 0, llmJudged: 0, baseline: { ...before, accuracy: 0 }, chosen: null, applied: false };
+        const invoke = this.llmInvoke;
+        const judge = async (query: string, content: string): Promise<boolean | undefined> => {
+            if (invoke === null || !this.cfg.llm.enabled)
+                return undefined;
+            try {
+                const text = await invoke({
+                    system: '你是记忆检索评审，只输出 JSON。',
+                    prompt: `问题：${query}\n候选记忆：${redactSecrets(content).slice(0, 400)}\n这条记忆是否直接回答问题或高度相关？只输出 {"relevant":0或1}`,
+                    signal: AbortSignal.timeout(Math.max(1000, this.cfg.llm.timeoutMs * 2)),
+                });
+                const start = text.indexOf('{');
+                const end = text.lastIndexOf('}');
+                if (start < 0 || end <= start)
+                    return undefined;
+                const parsed = JSON.parse(text.slice(start, end + 1)) as {
+                    relevant?: unknown;
+                };
+                if (parsed.relevant === 1 || parsed.relevant === '1')
+                    return true;
+                if (parsed.relevant === 0 || parsed.relevant === '0')
+                    return false;
+                return undefined;
+            }
+            catch (error) { noteError('source/memory-local/src/index.ts:calibrate-judge', error); return undefined; }
+        };
+        const rows: Array<{
+            lex: number;
+            vec: number;
+            label: boolean;
+            judged: boolean;
+        }> = [];
+        const previousEnabled = this.cfg.abstention.enabled;
+        this.cfg.abstention.enabled = false;
+        try {
+            for (const probe of probes) {
+                const hits = await this.search({
+                    text: probe.query,
+                    scopes: probe.scopes as never,
+                    topK: 3,
+                    touch: false,
+                    rewrite: false,
+                    rerank: false,
+                    explain: true,
+                } as never);
+                const top = hits[0];
+                if (top === undefined)
+                    continue;
+                const verdict = await judge(probe.query, top.record.content);
+                rows.push({
+                    lex: top.trace?.lexical?.ratio ?? 0,
+                    vec: top.trace?.vector?.score ?? 0,
+                    label: verdict ?? (probe.negative ? false : top.record.id === probe.id),
+                    judged: verdict !== undefined,
+                });
+            }
+        }
+        finally {
+            this.cfg.abstention.enabled = previousEnabled;
+        }
+        const lexGrid = [0.02, 0.04, 0.06, 0.08, 0.12, 0.16];
+        const vecGrid = [0.4, 0.45, 0.5, 0.55, 0.6, 0.65];
+        const accuracyAt = (minLexRatio: number, minVector: number): {
+            accuracy: number;
+            f1: number;
+        } => {
+            let correct = 0;
+            let tp = 0;
+            let fp = 0;
+            let fn = 0;
+            for (const row of rows) {
+                const keep = !(row.lex < minLexRatio && row.vec < minVector);
+                if (keep === row.label)
+                    correct += 1;
+                if (keep && row.label)
+                    tp += 1;
+                else if (keep)
+                    fp += 1;
+                else if (row.label)
+                    fn += 1;
+            }
+            const precision = tp + fp > 0 ? tp / (tp + fp) : 0;
+            const recall = tp + fn > 0 ? tp / (tp + fn) : 0;
+            const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
+            return { accuracy: rows.length > 0 ? correct / rows.length : 0, f1 };
+        };
+        const baselineScore = accuracyAt(before.minLexRatio, before.minVector);
+        let chosen: {
+            minLexRatio: number;
+            minVector: number;
+            accuracy: number;
+            f1: number;
+        } | null = null;
+        for (const minLexRatio of lexGrid) {
+            for (const minVector of vecGrid) {
+                const score = accuracyAt(minLexRatio, minVector);
+                if (chosen === null
+                    || score.accuracy > chosen.accuracy
+                    || (score.accuracy === chosen.accuracy && score.f1 > chosen.f1))
+                    chosen = { minLexRatio, minVector, ...score };
+            }
+        }
+        let applied = false;
+        if (chosen !== null && rows.length >= 4 && chosen.accuracy >= baselineScore.accuracy + 0.05) {
+            const lexResult = this.setTunableValue('core.abstention.minLexRatio', chosen.minLexRatio);
+            const vecResult = this.setTunableValue('core.abstention.minVector', chosen.minVector);
+            applied = lexResult.ok && vecResult.ok;
+            if (applied)
+                this.recordPanelAction('abstention-calibration', {
+                    before,
+                    chosen: { minLexRatio: chosen.minLexRatio, minVector: chosen.minVector },
+                    accuracy: chosen.accuracy,
+                    baselineAccuracy: baselineScore.accuracy,
+                    samples: rows.length,
+                });
+        }
+        return {
+            samples: rows.length,
+            llmJudged: rows.filter((row) => row.judged).length,
+            baseline: { ...before, accuracy: baselineScore.accuracy },
+            chosen,
+            applied,
+        };
+    }
+    async rerankComparison(options: {
+        limit?: number;
+        now?: number;
+    } = {}): Promise<{
+        sampled: number;
+        off: {
+            recallAt5: number;
+            recallAt10: number;
+            ndcgAt10: number;
+            mrr: number;
+            latencyMs: number;
+            score: number;
+        };
+        on: {
+            recallAt5: number;
+            recallAt10: number;
+            ndcgAt10: number;
+            mrr: number;
+            latencyMs: number;
+            score: number;
+        };
+        deltaScore: number;
+    } | undefined> {
+        if (this.llmInvoke === null || !this.cfg.llm.enabled)
+            return undefined;
+        this.discoverScopes();
+        const now = options.now ?? Date.now();
+        const records: MemoryRecord[] = [];
+        for (const scopeStore of this.store.allScopes()) {
+            for (const record of scopeStore.records.values()) {
+                if (isCandidateRecord(record) || isTombstonedRecord(record))
+                    continue;
+                records.push(record);
+            }
+        }
+        const limit = Math.max(1, Math.min(10, Math.floor(Number.isFinite(options.limit) ? options.limit as number : 5)));
+        const samples = buildHardReplaySamples(records, {
+            limit,
+            now,
+            styles: ['window', 'chars', 'common2', 'question', 'synonym'],
+        });
+        if (samples.length === 0)
+            return undefined;
+        const run = async (rerank: boolean) => {
+            const startedAt = Date.now();
+            const report = await evaluateReplay(async (text, scopes) => (await this.search({
+                text,
+                scopes: scopes as never,
+                topK: 10,
+                touch: false,
+                rewrite: false,
+                rerank,
+            })).map((hit) => ({ id: hit.record.id })), samples);
+            return {
+                recallAt5: report.recallAt5,
+                recallAt10: report.recallAt10,
+                ndcgAt10: report.ndcgAt10,
+                mrr: report.mrr,
+                latencyMs: Date.now() - startedAt,
+                score: report.recallAt5 * 0.5 + report.ndcgAt10 * 0.5,
+            };
+        };
+        const off = await run(false);
+        const on = await run(true);
+        return {
+            sampled: samples.length,
+            off,
+            on,
+            deltaScore: Number((on.score - off.score).toFixed(4)),
+        };
+    }
+    async associativeRecall(input: {
+        seed?: string;
+        limit?: number;
+    } = {}): Promise<Array<{
+        id: string;
+        scope: string;
+        kind: string;
+        content: string;
+        score: number;
+    }>> {
+        const blocks = this.coreBlocks();
+        const parts = [blocks.goal?.content, blocks.profile?.content, blocks.identity?.content]
+            .map((part) => (part ?? '').trim())
+            .filter((part) => part !== '');
+        const seed = (input.seed ?? parts.join(' ')).trim();
+        if (seed === '')
+            return [];
+        const limit = Math.max(1, Math.min(10, Math.floor(input.limit ?? 3)));
+        const hits = await this.search({ text: seed, topK: limit, touch: false, rewrite: false, rerank: false } as never);
+        return hits.map((hit) => ({
+            id: hit.record.id,
+            scope: hit.record.scope,
+            kind: hit.record.kind,
+            content: hit.record.content.length > 120 ? `${hit.record.content.slice(0, 120)}…` : hit.record.content,
+            score: hit.score,
+        }));
+    }
+    async proactiveTick(options: {
+        now?: number;
+        reflectEveryMs?: number;
+        proposeEveryMs?: number;
+        backupEveryMs?: number;
+    } = {}): Promise<{
+        reflected: boolean;
+        proposalIds: string[];
+        reflectionId?: string;
+        backup?: {
+            name: string;
+            bytes: number;
+            records: number;
+        };
+        abstention?: AbstentionCalibration;
+    }> {
+        const now = options.now ?? Date.now();
+        const statePath = join(this.cfg.storeDir, 'proactive.json');
+        let state: RhythmState = {};
+        try {
+            state = JSON.parse(readFileSync(statePath, 'utf8')) as RhythmState;
+        }
+        catch {
+            state = {};
+        }
+        const out: {
+            reflected: boolean;
+            proposalIds: string[];
+            reflectionId?: string;
+            backup?: {
+                name: string;
+                bytes: number;
+                records: number;
+            };
+            abstention?: AbstentionCalibration;
+        } = { reflected: false, proposalIds: [] };
+        if (reflectionDue(state, { now, ...(options.reflectEveryMs !== undefined ? { reflectEveryMs: options.reflectEveryMs } : {}) })) {
+            this.runHousekeeping();
+            const report = this.insightReport();
+            const active = report.signals.filter((signal) => signal.severity !== 'ok');
+            if (active.length > 0) {
+                const conclusion = report.suggestions[0] ?? '节律自省未发现需要立即处理的问题';
+                const recent = this.store.allScopes()
+                    .flatMap((scopeStore) => [...scopeStore.records.values()])
+                    .filter((record) => !isCandidateRecord(record));
+                const seen = hasRecentCandidate(recent.map((record) => ({
+                    kind: record.kind,
+                    content: record.content,
+                    updatedAt: record.updatedAt,
+                    ...(record as {
+                        reflection?: {
+                            conclusion?: string;
+                        };
+                    }).reflection?.conclusion !== undefined
+                        ? { conclusion: (record as {
+                                reflection?: {
+                                    conclusion?: string;
+                                };
+                            }).reflection!.conclusion! }
+                        : {},
+                })), conclusion, { now });
+                if (!seen) {
+                    const saved = await this.save({
+                        scope: 'global',
+                        kind: 'reflection',
+                        content: [
+                            `节律自省（${new Date(now).toISOString().slice(0, 10)}）：共 ${report.totals.records} 条记忆。`,
+                            ...active.map((signal) => `- ${signal.label}：${signal.detail}`),
+                            ...(report.suggestions.length > 0 ? [`建议：${report.suggestions.join(' ')}`] : []),
+                        ].join('\n'),
+                        importance: 0.5,
+                        reflection: JSON.stringify({
+                            status: 'candidate',
+                            conclusion: report.suggestions[0] ?? '节律自省未发现需要立即处理的问题',
+                            evidence: active.map((signal) => `${signal.label}：${signal.detail}`),
+                            confidence: 0.6,
+                            kindHint: 'note',
+                        }),
+                    });
+                    out.reflectionId = saved.id;
+                }
+            }
+            out.reflected = true;
+            state.lastReflectAt = now;
+        }
+        if (proposalDue(state, { now, ...(options.proposeEveryMs !== undefined ? { proposeEveryMs: options.proposeEveryMs } : {}) })) {
+            this.discoverScopes();
+            const records: Array<{
+                id: string;
+                kind: string;
+                content: string;
+                importance: number;
+                updatedAt: number;
+            }> = [];
+            for (const scopeStore of this.store.allScopes()) {
+                for (const record of scopeStore.records.values()) {
+                    if (isCandidateRecord(record))
+                        continue;
+                    records.push({ id: record.id, kind: record.kind, content: record.content, importance: record.importance, updatedAt: record.updatedAt });
+                }
+            }
+            for (const candidate of inferGoalCandidates(records, { now })) {
+                const saved = await this.save({
+                    scope: 'global',
+                    kind: 'reflection',
+                    content: `候选目标：${candidate.conclusion}`,
+                    importance: 0.5,
+                    reflection: JSON.stringify({
+                        status: 'candidate',
+                        conclusion: candidate.conclusion,
+                        evidence: candidate.evidence,
+                        confidence: candidate.confidence,
+                        kindHint: 'goal',
+                    }),
+                });
+                out.proposalIds.push(saved.id);
+            }
+            state.lastProposeAt = now;
+        }
+        if (this.cfg.backup.enabled
+            && backupDue(state, { now, backupEveryMs: options.backupEveryMs ?? this.cfg.backup.intervalHours * 3600000 })) {
+            try {
+                const created = this.createBackup(now);
+                this.pruneBackups(this.cfg.backup.keep);
+                out.backup = created;
+                state.lastBackupAt = now;
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts:backup-tick", error); }
+        }
+        if (this.cfg.abstention.calibrate && this.cfg.llm.enabled && this.llmInvoke !== null
+            && (state.lastCalibrateAt === undefined || now - state.lastCalibrateAt >= 86400000)) {
+            try {
+                out.abstention = await this.calibrateAbstention();
+                state.lastCalibrateAt = now;
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts:abstention-calibrate", error); }
+        }
+        try {
+            writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        return out;
+    }
+    eventGraph(scopes?: MemoryScope[]): EventGraph {
+        this.discoverScopes();
+        const stores = scopes === undefined
+            ? this.store.allScopes()
+            : scopes.map((scope) => this.store.peek(this.canonicalScope(scope))).filter((store): store is NonNullable<typeof store> => store !== undefined);
+        const key = stores.map((store) => store.scope).sort().join('\u0000');
+        const signature = stores
+            .map((store) => `${store.scope}:${store.eventVersion}`)
+            .sort()
+            .join('\u0000');
+        const persistable = stores.every((store) => !store.dirty && store.stamp !== '' && store.stamp !== 'missing');
+        const diskSignature = persistable ? this.eventGraphDiskSignature(stores) : '';
+        const cached = this.eventGraphCache.get(key);
+        if (cached !== undefined && cached.signature === signature) {
+            if (persistable && cached.persistedSignature !== diskSignature) {
+                if (this.writeEventGraphSnapshot(diskSignature, cached.graph))
+                    cached.persistedSignature = diskSignature;
+            }
+            return cached.graph;
+        }
+        if (persistable) {
+            const snapshot = this.readEventGraphSnapshot(diskSignature);
+            if (snapshot !== null) {
+                this.eventGraphCache.set(key, { signature, graph: snapshot, persistedSignature: diskSignature });
+                while (this.eventGraphCache.size > 32)
+                    this.eventGraphCache.delete(this.eventGraphCache.keys().next().value as string);
+                return snapshot;
+            }
+        }
+        const records: MemoryRecord[] = [];
+        for (const store of stores)
+            for (const record of store.records.values())
+                records.push(record);
+        const graph = buildEventGraph(records);
+        const entry: {
+            signature: string;
+            persistedSignature?: string;
+            graph: EventGraph;
+        } = { signature, graph };
+        if (persistable && this.writeEventGraphSnapshot(diskSignature, graph))
+            entry.persistedSignature = diskSignature;
+        this.eventGraphCache.set(key, entry);
+        while (this.eventGraphCache.size > 32)
+            this.eventGraphCache.delete(this.eventGraphCache.keys().next().value as string);
+        return graph;
+    }
+    private eventGraphCachePath(): string {
+        return join(this.cfg.storeDir, 'event-graph-cache.json');
+    }
+    private eventGraphDiskSignature(stores: ScopeStore[]): string {
+        return stores
+            .map((store) => `${store.scope}:${store.stamp}`)
+            .sort()
+            .join('\u0000');
+    }
+    private readEventGraphSnapshot(signature: string): EventGraph | null {
+        const file = this.eventGraphCachePath();
+        if (!existsSync(file))
+            return null;
+        try {
+            const raw = JSON.parse(readFileSync(file, 'utf8')) as {
+                version?: unknown;
+                signature?: unknown;
+                graph?: unknown;
+            };
+            if (raw.version !== 1 || typeof raw.signature !== 'string' || raw.signature !== signature)
+                return null;
+            const graph = raw.graph as Partial<EventGraph> | undefined;
+            if (graph === undefined || !Array.isArray(graph.facts) || !Array.isArray(graph.episodes) || !Array.isArray(graph.causalEdges))
+                return null;
+            return graph as EventGraph;
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:event-graph-cache-read', error);
+            return null;
+        }
+    }
+    private writeEventGraphSnapshot(signature: string, graph: EventGraph): boolean {
+        const file = this.eventGraphCachePath();
+        const tmp = `${file}.tmp`;
+        try {
+            mkdirSync(dirname(file), { recursive: true });
+            writeFileSync(tmp, JSON.stringify({ version: 1, signature, graph }), 'utf8');
+            renameSync(tmp, file);
+            return true;
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:event-graph-cache-write', error);
+            try {
+                rmSync(tmp, { force: true });
+            }
+            catch (cleanupError) { noteError('source/memory-local/src/index.ts:event-graph-cache-cleanup', cleanupError); }
+            return false;
+        }
+    }
+    eventGraphView(input: {
+        scopes?: MemoryScope[];
+        agent?: unknown;
+        includeExpired?: boolean;
+        includeSuperseded?: boolean;
+        includeDormant?: boolean;
+        includeTombstoned?: boolean;
+        includeCandidates?: boolean;
+    } = {}): {
+        graph: EventGraph;
+        total: number;
+        visible: number;
+    } {
+        this.discoverScopes();
+        const wanted = input.scopes === undefined
+            ? this.store.allScopes().map((store) => store.scope)
+            : input.scopes.map((scope) => this.canonicalScope(scope));
+        const archivedScopes = this.archivedScopeKeys();
+        const stores: ScopeStore[] = [];
+        const seen = new Set<MemoryScope>();
+        for (const scope of wanted) {
+            if (seen.has(scope))
+                continue;
+            seen.add(scope);
+            if (archivedScopes.has(scope))
+                continue;
+            const store = this.store.peek(scope);
+            if (store !== undefined)
+                stores.push(store);
+        }
+        const visibleFilter = input.agent !== undefined ? this.visibilityFilterFor(input.agent) : undefined;
+        const blockedFilter = this.blockFilter({
+            ...(input.agent !== undefined ? { agent: input.agent } : {}),
+            ...(input.scopes !== undefined ? { scopes: wanted } : {}),
+        });
+        const retired = input.includeSuperseded === true ? new Set<string>() : new Set(this.supersededIds(wanted));
+        const now = Date.now();
+        const records: MemoryRecord[] = [];
+        for (const store of stores) {
+            for (const record of store.records.values()) {
+                if (retired.has(record.id))
+                    continue;
+                if (input.includeExpired !== true && record.expiredAt !== undefined && record.expiredAt < now)
+                    continue;
+                if (!isRecordVisible(record, {
+                    includeDormant: input.includeDormant === true,
+                    includeTombstoned: input.includeTombstoned === true,
+                    includeExpired: input.includeExpired === true,
+                    includeCandidates: input.includeCandidates === true,
+                    now,
+                }))
+                    continue;
+                if (visibleFilter !== undefined && !visibleFilter(record.scope, record.kind))
+                    continue;
+                if (blockedFilter !== undefined && blockedFilter({ id: record.id, scope: record.scope }))
+                    continue;
+                records.push(record);
+            }
+        }
+        const graph = buildEventGraph(records);
+        return { graph, total: records.length, visible: graph.facts.length };
+    }
+    eventTimeline(query: {
+        scopes?: MemoryScope[];
+        episodeId?: string;
+        from?: number;
+        to?: number;
+        at?: number;
+        causesOf?: string;
+        limit?: number;
+    } = {}): EventGraphFact[] {
+        return queryEventTimeline(this.eventGraph(query.scopes), query);
+    }
+    insightReport(): import('./insight.ts').InsightReport {
+        this.discoverScopes();
+        const records: MemoryRecord[] = [];
+        for (const scopeStore of this.store.allScopes()) {
+            for (const record of scopeStore.records.values())
+                if (!isCandidateRecord(record))
+                    records.push(record);
+        }
+        const conflicts = this.listConflicts().length;
+        let healthScore: number | undefined;
+        try {
+            healthScore = this.healthReport().score;
+        }
+        catch {
+            healthScore = undefined;
+        }
+        return buildInsight(records, {
+            conflicts,
+            ...(healthScore !== undefined ? { healthScore } : {}),
+        });
+    }
+    listConflicts(): Array<{
+        id: string;
+        scope: string;
+        content: string;
+        conflictWith: string[];
+        conflictConfidence: number;
+        updatedAt: number;
+    }> {
+        this.discoverScopes();
+        const out: Array<{
+            id: string;
+            scope: string;
+            content: string;
+            conflictWith: string[];
+            conflictConfidence: number;
+            updatedAt: number;
+        }> = [];
+        for (const scopeStore of this.store.allScopes()) {
+            for (const rec of scopeStore.records.values()) {
+                if (isCandidateRecord(rec))
+                    continue;
+                const cognitive = rec as {
+                    conflictWith?: string[];
+                    conflictConfidence?: number;
+                };
+                if (!Array.isArray(cognitive.conflictWith) || cognitive.conflictWith.length === 0)
+                    continue;
+                out.push({
+                    id: rec.id,
+                    scope: rec.scope,
+                    content: rec.content,
+                    conflictWith: cognitive.conflictWith,
+                    conflictConfidence: Number.isFinite(cognitive.conflictConfidence) ? Number(cognitive.conflictConfidence) : 0,
+                    updatedAt: rec.updatedAt,
+                });
+            }
+        }
+        return out.sort((a, b) => b.conflictConfidence - a.conflictConfidence || b.updatedAt - a.updatedAt);
+    }
+    resolveConflictRecord(id: string): {
+        applied: boolean;
+        action: string;
+        reason: string;
+        confidence: number;
+        updated: string[];
+    } {
+        const located = this.store.scopeOf(id);
+        if (located === undefined)
+            throw memoryError('RECORD_NOT_FOUND', `id ${id} not found`);
+        const record = located.record as MemoryRecord & {
+            conflictWith?: string[];
+        };
+        const targetId = (record.conflictWith ?? [])[0];
+        if (targetId === undefined)
+            throw memoryError('CONFLICT_NOT_FOUND', `record ${id} has no conflict target`);
+        const older = this.store.scopeOf(targetId)?.record;
+        if (older === undefined)
+            throw memoryError('CONFLICT_NOT_FOUND', `conflict target ${targetId} not found`);
+        const decision = resolveConflict({ newer: record, older, options: this.conflictResolveOptions() });
+        const applied = applyConflictResolution(this.store, decision);
+        if (applied.applied) {
+            const current = this.store.scopeOf(id)?.record as MemoryRecord & {
+                conflictWith?: string[];
+                conflictConfidence?: number;
+            };
+            if (current !== undefined && applied.action !== 'keep-both') {
+                const next = { ...current };
+                delete next.conflictWith;
+                delete next.conflictConfidence;
+                this.store.scopeOf(id)?.store.insert(next);
+            }
+            this.store.scheduleFlush();
+        }
+        return { applied: applied.applied, action: applied.action, reason: applied.reason, confidence: decision.confidence, updated: applied.updated };
+    }
+    private conflictResolveOptions(): ResolveOptions {
+        const kernel = this.cfg.cognitive.kernel.resolve;
+        return {
+            evidenceWeight: kernel.evidenceWeight,
+            credibilityWeight: kernel.credibilityWeight,
+            timeWeight: kernel.timeWeight,
+            invalidateThreshold: kernel.invalidateThreshold,
+            keepThreshold: kernel.keepThreshold,
+            highContradiction: kernel.highContradiction,
+            lowContradiction: kernel.lowContradiction,
+            ...resolveOptionsForPolicy(this.cfg.cognitive.conflictInvalidation),
+        };
+    }
+    private async askLlmForConflictDecision(newer: MemoryRecord, older: MemoryRecord, ruleDecision: ConflictDecision): Promise<{
+        decision?: ConflictDecision;
+        reason: string;
+    }> {
+        const invoke = this.llmInvoke;
+        if (invoke === null || !this.cfg.llm.enabled)
+            return { reason: '' };
+        try {
+            const settings = this.injectSettings().autoAdjudicate;
+            const prompt = [
+                `新记忆（${newer.id}）：${String(newer.content ?? '').slice(0, 600)}`,
+                `旧记忆（${older.id}）：${String(older.content ?? '').slice(0, 600)}`,
+                `规则初判：${ruleDecision.action}，置信度 ${ruleDecision.confidence.toFixed(2)}，原因 ${ruleDecision.reason}`,
+                '判断两条记忆的关系，action 只能取：invalidate-old（旧记忆过时或被新记忆纠正）、merge（两条合成一条更完整的新内容，必须给出 content）、keep-both（互补，都保留）。',
+                '只输出一行 JSON，不要解释：{"action":"invalidate-old|merge|keep-both","confidence":0到1,"reason":"一句话理由","content":"仅 merge 时提供合并后的正文"}',
+            ].join('\n');
+            const text = await invoke({
+                system: '你是记忆冲突仲裁器，只输出 JSON。',
+                prompt,
+                signal: AbortSignal.timeout(Math.max(1000, this.cfg.llm.timeoutMs * 2)),
+            });
+            const start = text.indexOf('{');
+            const end = text.lastIndexOf('}');
+            if (start < 0 || end <= start)
+                return { reason: '' };
+            const parsed = JSON.parse(text.slice(start, end + 1)) as {
+                action?: unknown;
+                confidence?: unknown;
+                reason?: unknown;
+                content?: unknown;
+            };
+            const action = parsed.action;
+            if (action !== 'invalidate-old' && action !== 'merge' && action !== 'keep-both')
+                return { reason: '' };
+            const reason = typeof parsed.reason === 'string' ? parsed.reason.slice(0, 200) : '';
+            if (action === 'keep-both')
+                return { reason };
+            const confidence = typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
+                ? Math.min(1, Math.max(0, parsed.confidence))
+                : 0;
+            if (confidence < settings.minConfidence)
+                return { reason };
+            const decision: ConflictDecision = { ...ruleDecision, action, confidence };
+            if (action === 'invalidate-old')
+                decision.validUntil = Date.now();
+            if (action === 'merge') {
+                const merged = typeof parsed.content === 'string' ? parsed.content.trim() : '';
+                const tags = [...new Set([...(newer.tags ?? []), ...(older.tags ?? [])].map(String))];
+                const importance = Math.max(newer.importance ?? 0, older.importance ?? 0);
+                decision.merge = merged !== ''
+                    ? { content: merged.slice(0, 1200), tags, importance }
+                    : { content: String(newer.content ?? ''), tags, importance };
+            }
+            return { decision, reason };
+        }
+        catch (error) { noteError('source/memory-local/src/index.ts:conflict-llm', error); return { reason: '' }; }
+    }
+    private async arbitrateConflictWithLlm(newer: MemoryRecord, older: MemoryRecord, ruleDecision: ConflictDecision): Promise<void> {
+        if (this.llmInvoke === null)
+            return;
+        const verdict = await this.askLlmForConflictDecision(newer, older, ruleDecision);
+        const decision = verdict.decision;
+        if (decision === undefined)
+            return;
+        const applied = applyConflictResolution(this.store, decision);
+        this.recordPanelAction('ai-conflict-arbitration', {
+            action: decision.action,
+            confidence: decision.confidence,
+            reason: verdict.reason,
+            newerId: newer.id,
+            olderId: older.id,
+            rule: { action: ruleDecision.action, confidence: ruleDecision.confidence },
+            applied: applied.applied,
+            appliedReason: applied.reason,
+        });
+        if (applied.applied) {
+            for (const id of [newer.id, older.id]) {
+                const located = this.store.scopeOf(id);
+                if (located !== undefined) {
+                    clearConflict(located.record);
+                    located.store.insert(located.record);
+                }
+            }
+            this.store.scheduleFlush();
+        }
+    }
+    autoAdjudicate(now = Date.now()): {
+        conflicts: {
+            scanned: number;
+            applied: number;
+            kept: number;
+        };
+        candidates: {
+            approved: number;
+            rejected: number;
+        };
+        reflections: {
+            adopted: number;
+            rejected: number;
+        };
+    } {
+        const settings = this.injectSettings().autoAdjudicate;
+        const conflicts = { scanned: 0, applied: 0, kept: 0 };
+        const candidates = { approved: 0, rejected: 0 };
+        const reflections = { adopted: 0, rejected: 0 };
+        this.discoverScopes();
+        if (settings.conflicts) {
+            for (const scopeStore of this.store.allScopes()) {
+                for (const rec of [...scopeStore.records.values()]) {
+                    const ids = (rec as CognitiveRecord).conflictWith;
+                    if (!Array.isArray(ids) || ids.length === 0 || isTombstonedRecord(rec))
+                        continue;
+                    conflicts.scanned += 1;
+                    let appliedAny = false;
+                    let uncertain: {
+                        newer: MemoryRecord;
+                        older: MemoryRecord;
+                        decision: ConflictDecision;
+                    } | undefined;
+                    for (const otherId of ids) {
+                        if (typeof otherId !== 'string' || otherId === '' || otherId === rec.id)
+                            continue;
+                        const other = this.store.scopeOf(otherId)?.record;
+                        if (other === undefined)
+                            continue;
+                        const newer = rec.updatedAt >= other.updatedAt ? rec : other;
+                        const older = newer.id === rec.id ? other : rec;
+                        try {
+                            const similarity = (rec as CognitiveRecord).conflictConfidence;
+                            const decision = resolveConflict({
+                                newer,
+                                older,
+                                ...(typeof similarity === 'number' && Number.isFinite(similarity) ? { evidence: { similarity } } : {}),
+                                options: this.conflictResolveOptions(),
+                            });
+                            if ((decision.action === 'invalidate-old' || decision.action === 'merge')
+                                && decision.confidence >= settings.minConfidence) {
+                                const applied = applyConflictResolution(this.store, decision);
+                                if (applied.applied) {
+                                    appliedAny = true;
+                                    conflicts.applied += 1;
+                                    break;
+                                }
+                            }
+                            else if (uncertain === undefined) {
+                                uncertain = { newer, older, decision };
+                            }
+                        }
+                        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+                    }
+                    const located = this.store.scopeOf(rec.id);
+                    if (located !== undefined) {
+                        clearConflict(located.record);
+                        located.store.insert(located.record);
+                    }
+                    if (!appliedAny) {
+                        conflicts.kept += 1;
+                        if (settings.llmArbitration && this.llmInvoke !== null && uncertain !== undefined
+                            && (uncertain.decision.action === 'keep-both' || uncertain.decision.confidence < settings.minConfidence))
+                            void this.arbitrateConflictWithLlm(uncertain.newer, uncertain.older, uncertain.decision);
+                    }
+                }
+            }
+            this.store.scheduleFlush();
+        }
+        if (settings.candidates || settings.reflections) {
+            const pending = this.store.allScopes()
+                .flatMap((scopeStore) => [...scopeStore.records.values()])
+                .filter((rec) => isCandidateRecord(rec) && !isTombstonedRecord(rec));
+            for (const rec of pending) {
+                const reflection = (rec as MemoryRecord & { reflection?: { status?: string; confidence?: number } }).reflection;
+                const isReflection = reflection !== undefined && reflection.status === 'candidate';
+                if (isReflection ? !settings.reflections : !settings.candidates)
+                    continue;
+                const confidence = typeof (rec as MemoryRecord & { confidence?: unknown }).confidence === 'number'
+                    ? Number((rec as MemoryRecord & { confidence: number }).confidence)
+                    : typeof reflection?.confidence === 'number' ? reflection.confidence : 0.5;
+                const conflictIds = (rec as CognitiveRecord).conflictWith;
+                const conflicted = Array.isArray(conflictIds) && conflictIds.length > 0;
+                if (confidence >= settings.minConfidence && !conflicted) {
+                    this.approveCandidate(rec.id);
+                    if (isReflection)
+                        reflections.adopted += 1;
+                    else
+                        candidates.approved += 1;
+                }
+                else {
+                    this.rejectCandidate(rec.id);
+                    if (isReflection)
+                        reflections.rejected += 1;
+                    else
+                        candidates.rejected += 1;
+                }
+            }
+        }
+        this.recordPanelAction('auto-adjudicate', { at: now, result: { conflicts, candidates, reflections } });
+        return { conflicts, candidates, reflections };
+    }
+    releaseQuarantine(id: string): {
+        released: boolean;
+    } {
+        const released = clearQuarantine(this.store, id);
+        if (released)
+            this.store.scheduleFlush();
+        return { released };
+    }
+    get backupDir(): string {
+        return join(this.cfg.storeDir, 'backups');
+    }
+    listBackups(): Array<{
+        name: string;
+        bytes: number;
+        createdAt: number;
+    }> {
+        const dir = this.backupDir;
+        const out: Array<{
+            name: string;
+            bytes: number;
+            createdAt: number;
+        }> = [];
+        try {
+            for (const name of readdirSync(dir)) {
+                if (!name.endsWith('.jsonl.gz') && !name.endsWith('.jsonl'))
+                    continue;
+                try {
+                    const stat = statSync(join(dir, name));
+                    out.push({ name, bytes: stat.size, createdAt: stat.mtimeMs });
+                }
+                catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            }
+        }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT')
+                noteError("source/memory-local/src/index.ts", error);
+        }
+        return out.sort((a, b) => b.createdAt - a.createdAt);
+    }
+    pruneBackups(limit = 20): number {
+        const keep = Math.max(1, Math.floor(limit));
+        const snapshots = this.listBackups().filter((backup) => backup.name.startsWith('snapshot-'));
+        const stale = snapshots.slice(keep);
+        let removed = 0;
+        for (const backup of stale) {
+            try {
+                rmSync(join(this.backupDir, backup.name), { force: true });
+                removed += 1;
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        }
+        return removed;
+    }
+    createBackup(now = Date.now()): {
+        name: string;
+        bytes: number;
+        records: number;
+    } {
+        const dir = this.backupDir;
+        mkdirSync(dir, { recursive: true });
+        const name = `snapshot-${new Date(now).toISOString().replace(/[:.]/g, '-')}.jsonl.gz`;
+        const file = join(dir, name);
+        const result = this.snapshotStore(file);
+        try {
+            const stamp = name.replace(/^snapshot-/, '').replace(/\.jsonl\.gz$/, '');
+            writeFileSync(join(dir, `core-${stamp}.json`), `${JSON.stringify(this.core.snapshot(), null, 2)}\n`, 'utf8');
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        return { name, bytes: result.bytes, records: result.records };
+    }
+    private resolveBackup(name: string): {
+        base: string;
+        file: string;
+    } {
+        const base = basename(String(name ?? ''));
+        if (base === '' || base !== name || !/^[\w.\-]+\.jsonl(\.gz)?$/.test(base))
+            throw memoryError('BACKUP_NAME_INVALID', `备份文件名非法：${String(name)}`);
+        return { base, file: join(this.backupDir, base) };
+    }
+    restoreBackup(name: string): {
+        imported: number;
+        skipped: number;
+    } {
+        const { base, file } = this.resolveBackup(name);
+        const result = this.restoreStore(file);
+        const stamp = base.replace(/^snapshot-/, '').replace(/\.jsonl(\.gz)?$/, '');
+        const corePath = join(this.backupDir, `core-${stamp}.json`);
+        try {
+            if (existsSync(corePath))
+                this.core.replaceAll(JSON.parse(readFileSync(corePath, 'utf8')));
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        return result;
+    }
+    readBackup(name: string): {
+        name: string;
+        bytes: number;
+        data: Buffer;
+    } {
+        const { base, file } = this.resolveBackup(name);
+        if (!existsSync(file))
+            throw memoryError('BACKUP_NOT_FOUND', `备份不存在：${base}`);
+        const data = readFileSync(file);
+        return { name: base, bytes: data.length, data };
+    }
+    deleteBackup(name: string): {
+        name: string;
+        deleted: boolean;
+        reason?: string;
+    } {
+        const { base, file } = this.resolveBackup(name);
+        if (!existsSync(file))
+            return { name: base, deleted: false, reason: 'not-found' };
+        rmSync(file, { force: true });
+        if (base.startsWith('snapshot-')) {
+            const stamp = base.replace(/^snapshot-/, '').replace(/\.jsonl(\.gz)?$/, '');
+            rmSync(join(this.backupDir, `core-${stamp}.json`), { force: true });
+        }
+        return { name: base, deleted: true };
+    }
+    snapshotStore(file: string, opts: {
+        scopes?: MemoryScope[];
+        includeTombstoned?: boolean;
+    } = {}): {
+        file: string;
+        records: number;
+        bytes: number;
+    } {
+        const result = writeSnapshot(this.store, file, opts);
+        return { file: result.file, records: result.records, bytes: result.bytes };
+    }
+    restoreStore(file: string, opts: {
+        targetScope?: MemoryScope;
+        overwrite?: boolean;
+    } = {}): {
+        imported: number;
+        skipped: number;
+    } {
+        const result = readSnapshotFile(this.store, file, opts);
+        this.store.scheduleFlush();
+        return { imported: result.imported, skipped: result.skipped };
+    }
+    async list(input: MemoryListInput = {}): Promise<MemoryRecord[]> {
+        const internal = input as MemoryListInput & {
+            includeExpired?: boolean;
+            includeSuperseded?: boolean;
+            includeCandidates?: boolean;
+            agent?: unknown;
+            sessionId?: string;
+        };
+        const visibleFilter = internal.agent !== undefined ? this.visibilityFilterFor(internal.agent) : undefined;
+        const blockedFilter = this.blockFilter({
+            ...(internal.agent !== undefined ? { agent: internal.agent } : {}),
+            ...(internal.sessionId !== undefined ? { sessionId: internal.sessionId } : {}),
+            ...(input.scope !== undefined ? { scopes: [input.scope] } : input.scopes !== undefined ? { scopes: input.scopes } : {}),
+        });
+        if (input.scope === undefined && input.scopes !== undefined && input.scopes.length === 0)
+            return [];
+        const wanted = (input.scope !== undefined
+            ? [input.scope]
+            : (input.scopes ?? []).length > 0
+                ? input.scopes!
+                : [this.defaultProjectScope]).map((scope) => this.canonicalScope(scope));
+        const seen = new Set<MemoryScope>();
+        const stores: ScopeStore[] = [];
+        const archivedScopes = this.archivedScopeKeys();
+        for (const scope of wanted) {
+            if (seen.has(scope))
+                continue;
+            seen.add(scope);
+            if (archivedScopes.has(scope))
+                continue;
+            const store = this.store.peek(scope);
+            if (store)
+                stores.push(store);
+        }
+        const retired = internal.includeSuperseded ? new Set<string>() : new Set(this.supersededIds(wanted));
+        const now = Date.now();
+        const includeDormant = (input as {
+            includeDormant?: boolean;
+        }).includeDormant === true;
+        const includeTombstoned = (input as {
+            includeTombstoned?: boolean;
+        }).includeTombstoned === true;
+        const includeCandidates = internal.includeCandidates === true;
+        let records: MemoryRecord[] = [];
+        for (const store of stores) {
+            for (const rec of store.records.values()) {
+                if (retired.has(rec.id))
+                    continue;
+                if (internal.includeExpired !== true && rec.expiredAt !== undefined && rec.expiredAt < now)
+                    continue;
+                if (!isRecordVisible(rec, { includeDormant, includeTombstoned, includeExpired: internal.includeExpired === true, includeCandidates, now }))
+                    continue;
+                records.push(rec);
+            }
+        }
+        if (input.kind)
+            records = records.filter((r) => r.kind === input.kind);
+        if (visibleFilter !== undefined)
+            records = records.filter((r) => visibleFilter(r.scope, r.kind));
+        if (blockedFilter !== undefined)
+            records = records.filter((r) => !blockedFilter({ id: r.id, scope: r.scope }));
+        records.sort((a, b) => b.updatedAt - a.updatedAt);
+        return records.slice(0, input.limit ?? 50);
+    }
+    getByIds(ids: string[], agentOrOpts?: unknown): MemoryRecord[] {
+        const isTrackUseOpts = agentOrOpts !== null && typeof agentOrOpts === 'object' && 'trackUse' in (agentOrOpts as Record<string, unknown>);
+        const opts = (isTrackUseOpts ? agentOrOpts : {}) as {
+            trackUse?: boolean;
+            quality?: number;
+        };
+        const quality = Math.min(5, Math.max(1, typeof opts.quality === 'number' && Number.isFinite(opts.quality) ? opts.quality : 3));
+        const agent = isTrackUseOpts ? undefined : agentOrOpts;
+        this.discoverScopes();
+        const scopes = this.store.allScopes();
+        const archivedScopes = this.archivedScopeKeys();
+        const blockedFilter = agent !== undefined ? this.blockFilter({ agent }) : undefined;
+        const out: MemoryRecord[] = [];
+        const seen = new Set<string>();
+        for (const token of ids) {
+            if (typeof token !== 'string' || token.length === 0)
+                continue;
+            for (const s of scopes) {
+                if (archivedScopes.has(s.scope))
+                    continue;
+                for (const rec of s.records.values()) {
+                    if (seen.has(rec.id))
+                        continue;
+                    if (rec.id === token || rec.id.startsWith(token)) {
+                        if (blockedFilter !== undefined && blockedFilter({ id: rec.id, scope: rec.scope }))
+                            continue;
+                        seen.add(rec.id);
+                        out.push(rec);
+                    }
+                }
+            }
+        }
+        if (opts.trackUse === true && out.length > 0) {
+            if (this.lastSearchRanks.size > 0) {
+                this.recordFusionFeedback(this.lastSearchRanks, out.map((record) => record.id));
+                this.lastSearchRanks = new Map();
+            }
+            const now = Date.now();
+            if (out.length > 1)
+                this.associations.strengthen(out.map((record) => record.id), 1, now);
+            for (const rec of out) {
+                if (!isRecordVisible(rec, { now }))
+                    continue;
+                try {
+                    const next = updateAfterUse({
+                        stability: (rec as {
+                            stability?: number;
+                        }).stability,
+                        difficulty: (rec as {
+                            difficulty?: number;
+                        }).difficulty,
+                        utility: (rec as {
+                            utility?: number;
+                        }).utility,
+                        useCount: (rec as {
+                            useCount?: number;
+                        }).useCount,
+                        lastUsedAt: (rec as {
+                            lastUsedAt?: number;
+                        }).lastUsedAt,
+                    }, quality, now);
+                    this.store.updateMetrics(rec.id, next);
+                }
+                catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            }
+            this.store.scheduleFlush();
+        }
+        return out;
+    }
+    recordOutcome(ids: readonly string[], quality = 3): { updated: number; ids: string[] } {
+        const wanted = new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''));
+        if (wanted.size === 0)
+            return { updated: 0, ids: [] };
+        this.discoverScopes();
+        const archived = this.archivedScopeKeys();
+        const now = Date.now();
+        const q = Math.min(5, Math.max(1, typeof quality === 'number' && Number.isFinite(quality) ? quality : 3));
+        const updatedIds: string[] = [];
+        const observations: DualProcessObservation[] = [];
+        for (const s of this.store.allScopes()) {
+            if (archived.has(s.scope))
+                continue;
+            for (const rec of s.records.values()) {
+                if (!wanted.has(rec.id) || updatedIds.includes(rec.id))
+                    continue;
+                if (!isRecordVisible(rec, { now }))
+                    continue;
+                try {
+                    const next = updateAfterUse({
+                        stability: (rec as {
+                            stability?: number;
+                        }).stability,
+                        difficulty: (rec as {
+                            difficulty?: number;
+                        }).difficulty,
+                        utility: (rec as {
+                            utility?: number;
+                        }).utility,
+                        useCount: (rec as {
+                            useCount?: number;
+                        }).useCount,
+                        lastUsedAt: (rec as {
+                            lastUsedAt?: number;
+                        }).lastUsedAt,
+                    }, q, now);
+                    this.store.updateMetrics(rec.id, next);
+                    updatedIds.push(rec.id);
+                    const trace = this.dualProcessTrace.get(rec.id);
+                    if (trace !== undefined) {
+                        if (this.cfg.dualProcess.enabled && this.cfg.dualProcess.adaptive && now - trace.at <= DUAL_PROCESS_TRACE_TTL_MS)
+                            observations.push({ path: trace.path, quality: q, at: now });
+                        this.dualProcessTrace.delete(rec.id);
+                    }
+                }
+                catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            }
+        }
+        if (observations.length > 0) {
+            this.ensureDualProcessStats();
+            this.dualProcessObservations = appendDualProcessObservations(this.dualProcessObservations, observations, now);
+            this.persistDualProcessStats();
+        }
+        if (updatedIds.length > 0)
+            this.store.scheduleFlush();
+        return { updated: updatedIds.length, ids: updatedIds };
+    }
+    async createRecord(input: {
+        scope?: string;
+        kind?: string;
+        content?: string;
+        tags?: string[];
+        importance?: number;
+        ttlMs?: number;
+        expiresAt?: number;
+    }): Promise<MemoryRecord> {
+        const normalized = normalizeScopeInput(input.scope);
+        if (!normalized.ok)
+            throw memoryError('SCOPE_INVALID', normalized.message);
+        if (normalized.scope === undefined) {
+            throw memoryError('SCOPE_INVALID', '面板写入需要明确的 scope(global / project:<路径> / session:<id> / 自定义名)');
+        }
+        return this.save({
+            scope: normalized.scope as MemoryScope,
+            kind: (input.kind ?? 'note') as MemoryRecord['kind'],
+            content: String(input.content ?? ''),
+            ...(input.tags !== undefined ? { tags: input.tags } : {}),
+            ...(input.importance !== undefined ? { importance: input.importance } : {}),
+            ...(input.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),
+            ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+        } as MemorySaveInput);
+    }
+    async reviseRecord(input: {
+        id: string;
+        content?: string;
+        kind?: string;
+        tags?: string[];
+        importance?: number;
+        triggers?: string[];
+        expiresAt?: number | null;
+        ttlMs?: number;
+    }): Promise<{
+        record: MemoryRecord;
+        superseded: string;
+    }> {
+        this.discoverScopes();
+        let found: {
+            store: ScopeStore;
+            record: MemoryRecord;
+        } | undefined;
+        for (const store of this.store.allScopes()) {
+            const record = store.records.get(input.id);
+            if (record !== undefined) {
+                found = { store, record };
+                break;
+            }
+        }
+        if (found === undefined)
+            throw memoryError('RECORD_NOT_FOUND', `no record ${input.id}`);
+        const { store, record: old } = found;
+        let content = input.content !== undefined ? String(input.content).trim() : old.content;
+        if (content === '')
+            throw memoryError('CONTENT_EMPTY', 'content must be a non-empty string');
+        if (content.length > this.cfg.maxRecordChars) {
+            throw memoryError('CONTENT_TOO_LONG', `content exceeds ${this.cfg.maxRecordChars} chars`);
+        }
+        if (this.cfg.secrets.enabled) {
+            const findings = scanSecrets(content);
+            if (findings.length > 0) {
+                if (this.cfg.secrets.mode === 'refuse') {
+                    throw memoryError('SECRET_DETECTED', `content matches credential denylist: ${[...new Set(findings.map((f) => f.kind))].join(', ')}`);
+                }
+                content = redactSecrets(content);
+            }
+        }
+        const now = Date.now();
+        const kind = (input.kind !== undefined ? String(input.kind) : old.kind) as MemoryRecord['kind'];
+        const next: MemoryRecord = {
+            id: newId(),
+            scope: old.scope,
+            kind,
+            content,
+            tags: input.tags !== undefined ? input.tags.map(String) : [...old.tags],
+            source: { origin: 'explicit' },
+            createdAt: now,
+            updatedAt: now,
+            lastAccessedAt: now,
+            accessCount: 0,
+            importance: input.importance !== undefined
+                ? Math.min(1, Math.max(0, Number(input.importance) || 0))
+                : old.importance,
+            supersedes: old.id,
+        };
+        const triggers = input.triggers !== undefined
+            ? input.triggers.map(String)
+            : (old as MemoryRecord & {
+                triggers?: string[];
+            }).triggers;
+        if (Array.isArray(triggers))
+            (next as MemoryRecord & {
+                triggers?: string[];
+            }).triggers = [...triggers];
+        if ((old as MemoryRecord & {
+            initial?: unknown;
+        }).initial === true) {
+            ;
+            (next as MemoryRecord & {
+                initial?: boolean;
+            }).initial = true;
+        }
+        if (input.expiresAt === null) {
+        }
+        else if (typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt)) {
+            next.expiredAt = input.expiresAt;
+        }
+        else if (typeof input.ttlMs === 'number' && Number.isFinite(input.ttlMs) && input.ttlMs > 0) {
+            next.expiredAt = now + input.ttlMs;
+        }
+        else if (old.expiredAt !== undefined) {
+            next.expiredAt = old.expiredAt;
+        }
+        store.insert(next);
+        this.store.scheduleFlush();
+        void this.embedRecord(next).catch(() => { });
+        return { record: next, superseded: old.id };
+    }
+    exportAll(now = Date.now()): {
+        version: 2;
+        exportedAt: number;
+        records: Array<{
+            scope: MemoryScope;
+            kind: string;
+            content: string;
+            tags: string[];
+            importance: number;
+            createdAt: number;
+            updatedAt: number;
+            triggers?: string[];
+            expiredAt?: number;
+            initial?: boolean;
+            hierarchyKey?: string;
+        }>;
+    } {
+        this.discoverScopes();
+        const records = [];
+        for (const s of this.store.allScopes()) {
+            for (const rec of s.records.values()) {
+                records.push({
+                    scope: rec.scope,
+                    kind: rec.kind,
+                    content: rec.content,
+                    tags: rec.tags,
+                    importance: rec.importance,
+                    createdAt: rec.createdAt,
+                    updatedAt: rec.updatedAt,
+                    ...(Array.isArray((rec as MemoryRecord & {
+                        triggers?: unknown;
+                    }).triggers)
+                        ? { triggers: ((rec as MemoryRecord & {
+                                triggers?: unknown;
+                            }).triggers as unknown[]).map(String) }
+                        : {}),
+                    ...(rec.expiredAt !== undefined ? { expiredAt: rec.expiredAt } : {}),
+                    ...((rec as MemoryRecord & {
+                        initial?: unknown;
+                    }).initial === true ? { initial: true } : {}),
+                    ...(rec.supersedes !== undefined ? { supersedes: rec.supersedes } : {}),
+                    ...((rec as MemoryRecord & {
+                        generation?: unknown;
+                    }).generation !== undefined ? { generation: (rec as MemoryRecord & {
+                            generation?: unknown;
+                        }).generation } : {}),
+                    ...((rec as MemoryRecord & {
+                        profile?: unknown;
+                    }).profile !== undefined ? { profile: (rec as MemoryRecord & {
+                            profile?: unknown;
+                        }).profile } : {}),
+                    ...((rec as MemoryRecord & {
+                        reflection?: unknown;
+                    }).reflection !== undefined ? { reflection: (rec as MemoryRecord & {
+                            reflection?: unknown;
+                        }).reflection } : {}),
+                    ...(typeof (rec as MemoryRecord & {
+                        hierarchyKey?: unknown;
+                    }).hierarchyKey === 'string' && ((rec as MemoryRecord & {
+                        hierarchyKey?: unknown;
+                    }).hierarchyKey as string).trim() !== ''
+                        ? { hierarchyKey: ((rec as MemoryRecord & {
+                                hierarchyKey?: unknown;
+                            }).hierarchyKey as string).trim() }
+                        : {}),
+                });
+            }
+        }
+        records.sort((a, b) => a.scope.localeCompare(b.scope) || a.createdAt - b.createdAt);
+        return { version: 2, exportedAt: now, records };
+    }
+    async importRecords(input: unknown): Promise<{
+        imported: number;
+        skipped: number;
+        rejected: number;
+        errors: string[];
+    }> {
+        const list = Array.isArray(input)
+            ? input
+            : (input && typeof input === 'object' && Array.isArray((input as {
+                records?: unknown;
+            }).records))
+                ? (input as {
+                    records: unknown[];
+                }).records
+                : null;
+        if (list === null)
+            throw memoryError('IMPORT_INVALID', '导入格式不对:需要 {version, records:[...]} 或记录数组');
+        if (list.length > 5000)
+            throw memoryError('IMPORT_TOO_LARGE', `一次最多导入 5000 条(收到 ${list.length} 条)`);
+        let imported = 0;
+        let skipped = 0;
+        let rejected = 0;
+        const errors: string[] = [];
+        for (const [index, raw] of list.entries()) {
+            try {
+                const rec = raw as {
+                    scope?: unknown;
+                    kind?: unknown;
+                    content?: unknown;
+                    tags?: unknown;
+                    importance?: unknown;
+                    triggers?: unknown;
+                    expiredAt?: unknown;
+                    initial?: unknown;
+                    hierarchyKey?: unknown;
+                };
+                const content = typeof rec.content === 'string' ? rec.content : '';
+                if (content.trim().length === 0)
+                    throw new Error('content 为空');
+                const normalized = normalizeScopeInput(typeof rec.scope === 'string' ? rec.scope : undefined);
+                if (!normalized.ok)
+                    throw new Error(normalized.message);
+                if (normalized.scope === undefined)
+                    throw new Error('缺少明确的 scope');
+                const scope = normalized.scope as MemoryScope;
+                if (this.store.hasContent(scope, content)) {
+                    skipped += 1;
+                    continue;
+                }
+                await this.save({
+                    scope,
+                    kind: (typeof rec.kind === 'string' && rec.kind.length > 0 ? rec.kind : 'note') as MemoryRecord['kind'],
+                    content,
+                    ...(Array.isArray(rec.tags) ? { tags: rec.tags.map(String) } : {}),
+                    ...(typeof rec.importance === 'number' ? { importance: rec.importance } : {}),
+                    ...(Array.isArray(rec.triggers) ? { triggers: rec.triggers.map(String) } : {}),
+                    ...(typeof rec.expiredAt === 'number' && Number.isFinite(rec.expiredAt) ? { expiresAt: rec.expiredAt } : {}),
+                    ...(rec.initial === true ? { initial: true } : {}),
+                    ...(typeof rec.hierarchyKey === 'string' && rec.hierarchyKey.trim() !== '' ? { hierarchyKey: rec.hierarchyKey.trim() } : {}),
+                } as MemorySaveInput);
+                imported += 1;
+            }
+            catch (error) {
+                rejected += 1;
+                if (errors.length < 20)
+                    errors.push(`#${index}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        this.store.scheduleFlush();
+        return { imported, skipped, rejected, errors };
+    }
+    ruleStats(): {
+        total: number;
+        scopes: number;
+    } {
+        this.discoverScopes();
+        const retired = new Set(this.supersededIds());
+        let total = 0;
+        let scopes = 0;
+        for (const s of this.store.allScopes()) {
+            const n = [...s.records.values()].filter((r) => r.kind === 'rule' && !retired.has(r.id)).length;
+            if (n > 0) {
+                total += n;
+                scopes += 1;
+            }
+        }
+        return { total, scopes };
+    }
+    scopeName(scope: MemoryScope): string | undefined {
+        return this.names.nameOf(scope);
+    }
+    scopeMeta(scope: MemoryScope): ScopeMeta | undefined {
+        return this.meta.get(this.canonicalScope(scope));
+    }
+    describeScope(scope: MemoryScope, description: string, by: string): ScopeMeta {
+        const key = this.canonicalScope(scope);
+        this.assertScopeAllowed(key);
+        this.assertCustomScopeBudget(key);
+        const text = typeof description === 'string' ? description.replace(/\s+/g, ' ').trim() : '';
+        if (text.length > MAX_SCOPE_DESCRIPTION_CHARS) {
+            throw memoryError('SCOPE_DESCRIPTION_TOO_LONG', `作用域用途最多 ${MAX_SCOPE_DESCRIPTION_CHARS} 字`);
+        }
+        return this.meta.put(key, { description: text, createdBy: by, status: 'ready' });
+    }
+    renameScope(scope: MemoryScope, name: string | undefined | null): {
+        scope: MemoryScope;
+        name?: string;
+    } {
+        const key = this.canonicalScope(scope);
+        this.assertScopeAllowed(key);
+        const kind = scopeKind(key);
+        if (kind === 'global' || kind === 'session') {
+            throw memoryError('SCOPE_NAME_UNSUPPORTED', 'global 与 session 作用域不支持别名：它们的显示名跟随类型与会话 id（项目 / 自定义作用域可以设别名）');
+        }
+        const text = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
+        if (text === '') {
+            this.names.release(key);
+            return { scope: key };
+        }
+        return { scope: key, name: this.names.claim(key, text) };
+    }
+    scopeKeyForName(name: string): MemoryScope | undefined {
+        return this.names.scopeOf(name) as MemoryScope | undefined;
+    }
+    private entityFilePath(scope: MemoryScope): string {
+        return join(this.cfg.storeDir, scopeFileName(scope).replace(/\.jsonl$/, '.entity.json.gz'));
+    }
+
+    private ensureEntityIndex(store: ScopeStore): EntityIndex {
+        const cached = this.entityIndexCache.get(store.scope);
+        if (cached !== undefined && cached.version === store.structureVersion)
+            return cached.index;
+        const index = new EntityIndex();
+        const path = this.entityFilePath(store.scope);
+        let restored = false;
+        let trusted = false;
+        try {
+            if (existsSync(path)) {
+                const raw = JSON.parse(gunzipSync(readFileSync(path)).toString('utf8')) as {
+                    v?: number;
+                    stamp?: string;
+                    count?: number;
+                    index?: unknown;
+                };
+                if (raw.v === 2 && typeof raw.stamp === 'string' && typeof raw.count === 'number') {
+                    trusted = raw.stamp === store.stamp && raw.count === store.records.size && index.restore(raw.index);
+                }
+                else {
+                    index.restore(raw);
+                }
+                restored = true;
+            }
+        }
+        catch (error) {
+            noteError('source/memory-local/src/index.ts:entity-index', error);
+            index.clear();
+        }
+        const changed = trusted ? 0 : index.reconcile(store.records.values(), (record) => this.graphEntitiesFor(record)
+            .map((entity) => entityNodeId(entity.type, entity.normalized)));
+        this.entityIndexCache.set(store.scope, { version: store.structureVersion, index, dirty: restored || changed > 0 });
+        return index;
+    }
+
+    private flushEntityIndexes(): void {
+        for (const [scope, entry] of this.entityIndexCache) {
+            if (!entry.dirty)
+                continue;
+            try {
+                const path = this.entityFilePath(scope as MemoryScope);
+                const tmp = `${path}.tmp`;
+                const store = this.store.peek(scope as MemoryScope);
+                writeFileSync(tmp, gzipSync(JSON.stringify({ v: 2, stamp: store?.stamp ?? '', count: store?.records.size ?? 0, index: entry.index.snapshot() })), 'utf8');
+                renameSync(tmp, path);
+                entry.dirty = false;
+            }
+            catch (error) {
+                noteError('source/memory-local/src/index.ts:entity-index', error);
+            }
+        }
+    }
+
+    private graphEntitiesFor(record: {
+        id?: string;
+        content?: string;
+        tags?: readonly string[];
+        updatedAt?: number;
+    }): Entity[] {
+        const recordId = record.id ?? '';
+        const recordContent = record.content ?? '';
+        const tags = (record.tags ?? []).join('\u0000');
+        const stamp = `${record.updatedAt ?? 0}|${recordContent.length}|${tags}`;
+        const cached = this.entityCache.get(recordId);
+        if (cached !== undefined && cached.stamp === stamp)
+            return cached.entities;
+        if (this.entityCache.size > 20000)
+            this.entityCache.clear();
+        const entities = extractEntities(recordContent, { ...(record.tags !== undefined ? { tags: [...record.tags] } : {}) });
+        this.entityCache.set(recordId, { stamp, entities });
+        return entities;
+    }
+    private canonicalScope(scope: MemoryScope): MemoryScope {
+        if (scope === 'global' || scope.startsWith('session:'))
+            return scope;
+        if (scope.startsWith('project:')) {
+            const path = scope.slice('project:'.length);
+            if (path === '')
+                return scope;
+            const canonical = canonicalWorkspacePath(path);
+            return (canonical === path ? scope : `project:${canonical}`) as MemoryScope;
+        }
+        const bare = normalizeScopeKey(scope);
+        if (bare !== scope)
+            return (this.names.scopeOf(bare) as MemoryScope | undefined) ?? (bare as MemoryScope);
+        return (this.names.scopeOf(scope) as MemoryScope | undefined) ?? scope;
+    }
+    scopeStats(): Array<{
+        scope: MemoryScope;
+        name?: string;
+        records: number;
+        pendingEmbeds: number;
+        updatedAt: number;
+        archived?: boolean;
+    }> {
+        this.discoverScopes();
+        try {
+            this.reconcileArchivedScopesNow();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        const archived = this.archivedScopeKeys();
+        return this.store.allScopes()
+            .map((s) => {
+            const live = [...s.records.values()].filter((r) => !isTombstonedRecord(r));
+            const pending = [...s.embedPending].filter((id) => {
+                const rec = s.records.get(id);
+                return rec !== undefined && !isTombstonedRecord(rec);
+            });
+            return {
+                scope: s.scope,
+                ...(this.names.nameOf(s.scope) !== undefined ? { name: this.names.nameOf(s.scope) } : {}),
+                records: live.length,
+                pendingEmbeds: pending.length,
+                updatedAt: live.reduce((max, r) => Math.max(max, r.updatedAt), 0),
+                ...(archived.has(s.scope) ? { archived: true } : {}),
+            };
+        })
+            .sort((a, b) => b.updatedAt - a.updatedAt || b.records - a.records || a.scope.localeCompare(b.scope));
+    }
+    private initialRecordsOf(scope: MemoryScope, blocked?: (record: {
+        id: string;
+        scope: string;
+    }) => boolean): Array<{
+        id: string;
+        kind: string;
+        content: string;
+        truncated?: boolean;
+    }> | undefined {
+        const store = this.store.peek(scope);
+        if (store === undefined)
+            return undefined;
+        const out: Array<{
+            id: string;
+            kind: string;
+            content: string;
+            truncated?: boolean;
+        }> = [];
+        for (const record of store.records.values()) {
+            if ((record as MemoryRecord & {
+                initial?: unknown;
+            }).initial !== true)
+                continue;
+            if (blocked !== undefined && blocked({ id: record.id, scope: record.scope }))
+                continue;
+            const content = record.content.trim();
+            out.push({
+                id: record.id,
+                kind: record.kind,
+                content: content.length > 800 ? `${content.slice(0, 800)}…` : content,
+                ...(content.length > 800 ? { truncated: true } : {}),
+            });
+            if (out.length >= 3)
+                break;
+        }
+        return out.length > 0 ? out : undefined;
+    }
+    scopeCatalog(agent: unknown): ScopeCatalogEntry[] {
+        const policy = this.visibilityPolicy(agent);
+        try {
+            this.reconcileArchivedScopesNow();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        const stats = new Map(this.scopeStats().map((item) => [this.canonicalScope(item.scope), item]));
+        const metas = new Map(this.meta.list().map((item) => [this.canonicalScope(item.scope), item]));
+        const keys = new Set<MemoryScope>();
+        for (const scope of this.baseDefaultScopes(agent))
+            keys.add(this.canonicalScope(scope));
+        for (const scope of this.bindings.get(this.workspaceKeyFor(agent)))
+            keys.add(this.canonicalScope(scope));
+        for (const scope of stats.keys())
+            keys.add(this.canonicalScope(scope));
+        for (const scope of metas.keys())
+            keys.add(scope);
+        const out: ScopeCatalogEntry[] = [];
+        const evaluate = this.accessEvaluator(agent);
+        const archivedScopes = this.archivedScopeKeys();
+        const blocks = this.blocksFor(agent);
+        const blockedScopes = new Map<string, BlockLevel>();
+        for (const block of blocks) {
+            if (block.scope === undefined)
+                continue;
+            const key = this.canonicalScope(block.scope);
+            if (blockedScopes.get(key) !== 'workspace')
+                blockedScopes.set(key, block.level);
+        }
+        for (const scope of keys) {
+            if (!evaluate({ scope, action: 'discover' }).allowed)
+                continue;
+            const meta = metas.get(scope);
+            const stat = stats.get(scope);
+            const rule = policy.scopes.find((item) => this.canonicalScope(item.scope) === scope);
+            const inScope = policy.level === 'none' || rule !== undefined;
+            if (!inScope && meta === undefined && scopeKind(scope) === 'session')
+                continue;
+            const archived = archivedScopes.has(scope);
+            const blockedLevel = blockedScopes.get(scope);
+            const readDecision = evaluate({ scope, action: 'read' });
+            const writeDecision = evaluate({ scope, action: 'write' });
+            const readable = !archived && readDecision.allowed;
+            const writable = !archived && writeDecision.allowed;
+            const canRequestRead = !archived && !readable && readDecision.requestable;
+            const canRequestWrite = !archived && !writable && writeDecision.requestable;
+            const accessStatus: ScopeCatalogEntry['accessStatus'] = archived
+                ? 'archived'
+                : !inScope
+                    ? readable && writable
+                        ? 'read-write'
+                        : readable
+                            ? 'read-only'
+                            : 'restricted'
+                    : policy.source === 'default'
+                        ? 'default'
+                        : readable && writable
+                            ? 'read-write'
+                            : readable
+                                ? 'read-only'
+                                : 'restricted';
+            const name = meta?.name ?? this.names.nameOf(scope);
+            const initialRecords = policy.level === 'absolute'
+                ? undefined
+                : this.initialRecordsOf(scope, this.blockFilter({ agent }));
+            const written = typeof meta?.description === 'string' ? meta.description.trim() : '';
+            const description = written !== '' ? written : defaultScopeDescription(scope);
+            out.push({
+                scope,
+                ...(name !== undefined ? { name } : {}),
+                ...(description !== '' ? { description } : {}),
+                origin: meta?.origin ?? scopeKind(scope),
+                ...(inScope || archived ? { records: stat?.records ?? 0 } : {}),
+                inScope,
+                readable,
+                writable,
+                canRequestRead,
+                canRequestWrite,
+                accessStatus,
+                updatedAt: stat?.updatedAt ?? meta?.updatedAt ?? 0,
+                ...(archived ? { archived: true, archivedKind: this.isArchivedSessionScope(scope) ? 'session' : 'project' } : {}),
+                ...(blockedLevel !== undefined ? { blocked: true, blockedLevel } : {}),
+                ...(initialRecords !== undefined ? { initialRecords } : {}),
+            });
+        }
+        return out.sort((a, b) => Number(b.inScope) - Number(a.inScope)
+            || (b.records ?? 0) - (a.records ?? 0)
+            || b.updatedAt - a.updatedAt
+            || a.scope.localeCompare(b.scope));
+    }
+    knownScopes(): MemoryScope[] {
+        return this.store.allScopes().map((s) => s.scope);
+    }
+    discoverScopes(): MemoryScope[] {
+        const now = Date.now();
+        if (this.discoveredAt === 0 || now - this.discoveredAt >= DISCOVER_TTL_MS) {
+            this.discoveredAt = now;
+            try {
+                this.store.loadDiscovered();
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+            try {
+                this.reconcileScopes();
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        }
+        return this.knownScopes();
+    }
+    reconcileScopes(): {
+        merged: number;
+    } {
+        if (this.scopesReconciled)
+            return { merged: 0 };
+        this.scopesReconciled = true;
+        if (this.discoveredAt === 0) {
+            this.discoveredAt = Date.now();
+            try {
+                this.store.loadDiscovered();
+            }
+            catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        }
+        const groups = new Map<string, {
+            scope: MemoryScope;
+            store: ScopeStore;
+            records: number;
+        }[]>();
+        for (const store of this.store.allScopes()) {
+            if (!store.scope.startsWith('project:'))
+                continue;
+            const path = store.scope.slice('project:'.length);
+            if (path === '')
+                continue;
+            const identity = projectScopeIdentity(path);
+            const list = groups.get(identity);
+            const entry = { scope: store.scope, store, records: store.records.size };
+            if (list === undefined)
+                groups.set(identity, [entry]);
+            else
+                list.push(entry);
+        }
+        let merged = 0;
+        for (const list of groups.values()) {
+            const canonicalOf = (scope: MemoryScope): MemoryScope => `project:${canonicalWorkspacePath(scope.slice('project:'.length))}` as MemoryScope;
+            list.sort((a, b) => Number(canonicalOf(b.scope) === b.scope) - Number(canonicalOf(a.scope) === a.scope)
+                || b.records - a.records
+                || a.scope.localeCompare(b.scope));
+            const targetScope = list[0]!.scope;
+            const canonicalTarget = canonicalOf(targetScope);
+            const finalTarget = canonicalTarget === targetScope ? targetScope : canonicalTarget;
+            const sources = list.filter((entry) => entry.scope !== finalTarget);
+            if (sources.length === 0)
+                continue;
+            const targetStore = this.store.scope(finalTarget);
+            for (const source of sources) {
+                for (const record of [...source.store.records.values()]) {
+                    if (!targetStore.records.has(record.id)) {
+                        targetStore.insert({ ...record, scope: finalTarget });
+                        const vector = source.store.vectors.get(record.id);
+                        if (vector !== undefined && vector.length === this.cfg.vector.dims) {
+                            targetStore.setVector(record.id, vector);
+                        }
+                    }
+                    source.store.remove(record.id);
+                }
+                const alias = this.names.nameOf(source.scope);
+                if (alias !== undefined) {
+                    this.names.release(source.scope);
+                    if (this.names.nameOf(finalTarget) === undefined) {
+                        try {
+                            this.names.claim(finalTarget, alias);
+                        }
+                        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+                    }
+                }
+                merged += 1;
+            }
+        }
+        if (merged > 0) {
+            this.store.flush();
+            console.warn(`[dsh-memory-local] 已合并 ${merged} 个"同一目录不同写法"的项目作用域`);
+        }
+        return { merged };
+    }
+    flushSync(): void {
+        this.shuttingDown = true;
+        this.capabilityChangeQueue?.cancel();
+        try {
+            this.injectAuditSink?.dispose?.();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        this.injectAuditSink = null;
+        if (this.maintenanceTimer) {
+            clearInterval(this.maintenanceTimer);
+            this.maintenanceTimer = null;
+        }
+        if (this.embedRetryTimer) {
+            clearInterval(this.embedRetryTimer);
+            this.embedRetryTimer = null;
+        }
+        if (this.initialDrainTimer) {
+            clearTimeout(this.initialDrainTimer);
+            this.initialDrainTimer = null;
+        }
+        if (this.capabilityProbeTimer) {
+            clearInterval(this.capabilityProbeTimer);
+            this.capabilityProbeTimer = null;
+        }
+        this.embedKeepAlive?.stop();
+        this.embedKeepAlive = null;
+        try {
+            this.embedCache?.dispose();
+        }
+        catch (error) { noteError("source/memory-local/src/index.ts", error); }
+        this.embedCache = null;
+        if (this.embedServer)
+            this.embedServer.stop();
+        if (this.exitHook) {
+            process.removeListener('exit', this.exitHook);
+            this.exitHook = null;
+        }
+        const frozen = (scope: string): boolean => this.isArchivedScope(scope);
+        this.store.purgeExpired(undefined, frozen);
+        this.store.enforceLimit(this.cfg.maxRecordsPerScope, undefined, frozen);
+        this.store.flush();
+        this.associations.flush();
+        this.flushEntityIndexes();
+        this.store.close();
+        if (this.instanceLockAcquired) {
+            try {
+                releaseInstanceLock(this.cfg.storeDir);
+            }
+            catch (error) { noteError('source/memory-local/src/index.ts:instance-lock', error); }
+        }
+    }
+    get pendingEmbedCount(): number {
+        return this.store.allScopes().reduce((n, s) => n + s.embedPending.size, 0);
+    }
+}
+function touch(record: MemoryRecord): MemoryRecord {
+    record.lastAccessedAt = Date.now();
+    record.accessCount += 1;
+    return record;
+}
+function round4(n: number): number {
+    return Math.round(n * 10000) / 10000;
+}
+function portOf(endpoint: string): number | null {
+    try {
+        const port = new URL(endpoint).port;
+        return port ? Number.parseInt(port, 10) : null;
+    }
+    catch {
+        return null;
+    }
+}
+const WARMING_MAX_MS = 180000;
+const CAPABILITY_PROBE_TTL_MS = 30000;
+function memoryError(code: string, message: string): Error & {
+    code: string;
+} {
+    const err = new Error(`[memory:${code}] ${message}`) as Error & {
+        code: string;
+    };
+    err.code = code;
+    return err;
+}
+export function resolveHookSettings(raw: unknown): HookSettings {
+    const base: HookSettings = { ...DEFAULT_HOOK_SETTINGS };
+    if (typeof raw === 'boolean')
+        return { ...base, enabled: raw };
+    if (raw === null || raw === undefined || typeof raw !== 'object')
+        return base;
+    const value = raw as Record<string, unknown>;
+    if (typeof value.enabled === 'boolean')
+        base.enabled = value.enabled;
+    if (typeof value.requireApproval === 'boolean')
+        base.requireApproval = value.requireApproval;
+    if (typeof value.maxCodeChars === 'number' && Number.isFinite(value.maxCodeChars)) {
+        base.maxCodeChars = Math.max(500, Math.min(200000, Math.round(value.maxCodeChars)));
+    }
+    if (typeof value.timeoutMs === 'number' && Number.isFinite(value.timeoutMs)) {
+        base.timeoutMs = Math.max(20, Math.min(5000, Math.round(value.timeoutMs)));
+    }
+    return base;
+}
+function normalizeScopeDescription(raw: unknown): string {
+    return typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+}
+const DISCOVER_TTL_MS = 3000;
+function mergeAnalysisRelations(existing: readonly RelationRecord[], fresh: readonly RelationRecord[], preserved: readonly RelationRecord[], mode: string = 'full'): RelationRecord[] {
+    const map = new Map<string, RelationRecord>();
+    for (const item of existing)
+        map.set(item.id, item);
+    if (mode === 'full') {
+        const freshIds = new Set(fresh.map((item) => item.id));
+        for (const item of existing) {
+            if (freshIds.has(item.id) || item.relationshipType === 'manual')
+                continue;
+            if (item.status === 'suggested' || item.note === 'auto-confirmed' || item.note === 'auto-ignored')
+                map.delete(item.id);
+        }
+    }
+    for (const item of [...fresh, ...preserved]) {
+        const previous = map.get(item.id);
+        if (previous !== undefined && previous.status !== 'suggested' && previous.note !== 'auto-confirmed' && previous.note !== 'auto-ignored')
+            continue;
+        map.set(item.id, item);
+    }
+    const merged = [...map.values()];
+    if (merged.length <= MAX_RELATIONS)
+        return merged;
+    const isAuto = (item: RelationRecord): boolean => item.relationshipType !== 'manual'
+        && (item.status === 'suggested' || item.note === 'auto-confirmed' || item.note === 'auto-ignored');
+    const fixed = merged.filter((item) => !isAuto(item));
+    const auto = merged.filter(isAuto);
+    const rank = (item: RelationRecord): number => item.status === 'confirmed' ? 0 : item.status === 'suggested' ? 1 : 2;
+    auto.sort((a, b) => rank(a) - rank(b) || b.confidenceScore - a.confidenceScore || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    const keep = Math.max(0, MAX_RELATIONS - fixed.length);
+    return [...fixed, ...auto.slice(0, keep)];
+}
+function mergeAnalysisConflicts(existing: readonly ConflictRecord[], fresh: readonly ConflictRecord[], preserved: readonly ConflictRecord[], maxConflicts = 500): ConflictRecord[] {
+    const map = new Map<string, ConflictRecord>();
+    for (const item of existing)
+        map.set(item.id, item);
+    for (const item of [...fresh, ...preserved]) {
+        const previous = map.get(item.id);
+        if (previous !== undefined && previous.status !== 'new' && previous.status !== 'pending_review')
+            continue;
+        map.set(item.id, item);
+    }
+    const merged = [...map.values()];
+    if (merged.length <= maxConflicts)
+        return merged;
+    const open = (item: ConflictRecord): boolean => item.status === 'new' || item.status === 'pending_review';
+    const sorted = [...merged].sort((a, b) => {
+        if (open(a) !== open(b))
+            return open(a) ? -1 : 1;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+            || (b.similarity ?? 0) - (a.similarity ?? 0)
+            || a.id.localeCompare(b.id);
+    });
+    return sorted.slice(0, Math.max(1, Math.floor(maxConflicts)));
+}

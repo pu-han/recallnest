@@ -1,0 +1,17 @@
+{
+  "name": "quality-gate",
+  "generatedAt": "2027-01-01T16:12:43.151Z",
+  "tolerance": {
+    "quality": 0.03,
+    "latencyFactor": 3,
+    "latencyFloorMs": 50
+  },
+  "metrics": {
+    "recallAt5": 0.9333333333333333,
+    "ndcgAt10": 0.8354926985168188,
+    "mrr": 0.8033333333333335,
+    "falsePositiveRate": 0,
+    "p50Ms": 7,
+    "p95Ms": 15
+  }
+}

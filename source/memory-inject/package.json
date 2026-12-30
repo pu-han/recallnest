@@ -1,0 +1,19 @@
+{
+  "name": "dsh-memory-inject",
+  "version": "0.0.1",
+  "type": "module",
+  "description": "Injects relevant memories before each agent step (dsh-memory consumer)",
+  "main": "src/apply.ts",
+  "types": "src/apply.ts",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.dev.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "*"
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "name": "@pu-han/recallnest",
+  "version": "0.0.7",
+  "private": true,
+  "description": "DeepSeek Harness 记忆系统（单包单入口）：工具与随包技能按注册表装配；三档能力（向量+LLM / 仅向量 / 纯词法回退）与能力快照诊断；统一可调注册表与 AI 自动调参（白名单/审计/回滚）；自研 MDK 内核（激活场/联想可塑性/惊奇门控/回放巩固/元认知）+ Episode→Event→Fact 事件图谱 + 重复经历归纳；4 路召回（BM25/向量/PPR 图/PRF）+ RRF；JSONL + 审计链 + 默认 PII 加密；Android/Termux、Linux、macOS、Windows。",
+  "icon": "./packages/recallnest/icon.png",
+  "type": "module",
+  "exports": {
+    ".": "./packages/recallnest/lib/index.js",
+    "./client": "./packages/recallnest/lib/client.js",
+    "./locale/en.json": "./packages/recallnest/locale/en.json",
+    "./locale/zh.json": "./packages/recallnest/locale/zh.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "packages/recallnest/lib/",
+    "packages/recallnest/locale/",
+    "packages/recallnest/skills/",
+    "packages/recallnest/cordis.patch.yml",
+    "packages/recallnest/icon.png",
+    "packages/recallnest/LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./packages/recallnest/cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "platform": "web"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-llm": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pu-han/recallnest"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "memory",
+    "bge-m3",
+    "embeddings",
+    "recall",
+    "panel",
+    "dsh-category-memory",
+    "local-first",
+    "long-term-memory",
+    "agent-memory",
+    "knowledge-graph",
+    "offline"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "license": "MIT",
+  "scripts": {
+    "build": "node tools/build-single-package.mjs --scope @pu-han --version 0.0.7 --repo https://github.com/pu-han/recallnest",
+    "verify": "node tools/build-single-package.mjs --scope @pu-han --version 0.0.7 --repo https://github.com/pu-han/recallnest --out .verify --no-place",
+    "test": "node --experimental-strip-types --test source/*/test/*.test.ts",
+    "doctor": "node --experimental-strip-types tools/doctor.mjs",
+    "check:dead": "node tools/check-dead-exports.mjs",
+    "check:boundaries": "node tools/check-boundaries.mjs",
+    "check:artifact": "node tools/check-artifact.mjs",
+    "e2e:real": "node --experimental-strip-types tools/e2e-real.mjs",
+    "release:check": "node tools/check-release.mjs",
+    "probe:flake": "node --experimental-strip-types tools/flake-probe.mjs",
+    "eval:graph": "node --experimental-strip-types tools/eval/graph-multihop.mjs",
+    "eval:cognition": "node --experimental-strip-types tools/eval/cognition.mjs",
+    "eval:llm": "node --experimental-strip-types tools/eval/llm-e2e.mjs",
+    "eval:security": "node --experimental-strip-types tools/eval/security.mjs",
+    "eval:scale": "node --experimental-strip-types tools/eval/scale.mjs",
+    "eval:latency": "node --experimental-strip-types tools/eval/latency.mjs",
+    "eval:longmem": "node --experimental-strip-types tools/eval/longmemeval.mjs",
+    "eval:dual": "node --experimental-strip-types tools/eval/dual-process.mjs --check",
+    "eval:tier": "node --experimental-strip-types tools/eval/tier-matrix.mjs --check",
+    "migrate:pii": "node --experimental-strip-types tools/migrate-pii.mjs",
+    "migrate:encrypt": "node --experimental-strip-types tools/migrate-encrypt.mjs",
+    "eval:tune": "node --experimental-strip-types tools/eval/retrieval-tune.mjs",
+    "eval:summarize": "node --experimental-strip-types tools/eval/summarize-eval.mjs",
+    "eval:vector": "node --experimental-strip-types tools/eval/run.mjs --mode live --no-public --quiet --check",
+    "verify:all": "node tools/verify-all.mjs",
+    "verify:pack": "node tools/verify-packed-install.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "eval:real": "node --experimental-strip-types tools/eval-real.mjs",
+    "eval:ann": "node --experimental-strip-types tools/eval/ann-threshold.mjs",
+    "bench:retrieval": "node --experimental-strip-types tools/bench-retrieval.mjs",
+    "bench:gate": "node tools/bench-gate.mjs",
+    "eval:locomo": "node --experimental-strip-types tools/eval/locomo.mjs",
+    "quality:gate": "node --experimental-strip-types tools/eval/quality-gate.mjs",
+    "eval:longmemeval-public": "node --experimental-strip-types tools/eval/longmemeval-public.mjs"
+  },
+  "bugs": {
+    "url": "https://github.com/pu-han/recallnest/issues"
+  },
+  "author": "RestRegular (original author)",
+  "contributors": [
+    {
+      "name": "pu-han",
+      "url": "https://github.com/pu-han"
+    }
+  ],
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "^24.0.0"
+  }
+}

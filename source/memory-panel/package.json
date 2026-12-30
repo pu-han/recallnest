@@ -1,0 +1,22 @@
+{
+  "name": "@pu-han/recallnest-panel",
+  "version": "0.0.1",
+  "description": "DSH web plugin: memory panel — browse, search, edit and inspect local memory records from the settings page.",
+  "icon": "./icon.svg",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": ["@deepseek-ai/dsh-client-ui-slots"],
+      "platform": "web"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.dev.yml"
+    }
+  }
+}

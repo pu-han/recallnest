@@ -1,0 +1,36 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": false,
+    "strictNullChecks": false,
+    "noImplicitAny": false,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "paths": {
+      "dsh-memory": [
+        "./types/dsh-memory.d.ts"
+      ]
+    }
+  },
+  "include": [
+    "source/**/src/**/*.ts",
+    "types/**/*.d.ts"
+  ],
+  "exclude": [
+    "source/memory-plugin/src/index.ts"
+  ]
+}

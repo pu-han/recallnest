@@ -1,0 +1,7 @@
+# dsh-tool-memory bundle patch — inject 在插件模块内声明（export const inject）
+- id: dsh-tool-memory
+  name: dsh-tool-memory
+  config:
+    defaultScope: session
+    # projectScope 缺省 = project:<会话 cwd>(工作区);要固定团队库才显式指定。
+    # 注意带上 project: 前缀,例如 project:/abs/path/to/workspace

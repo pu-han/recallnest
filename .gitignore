@@ -1,0 +1,16 @@
+node_modules/
+dist-npm/
+*.log
+*.pid
+.DS_Store
+.build/
+.ci-vector/
+.verify/
+.dsh-ops/
+.dsh-probe/
+.dsh-acl-recovery/
+.dsh/
+.tmp/
+.idea/
+package-lock.json
+.verify-last-tests.log

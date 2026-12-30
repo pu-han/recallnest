@@ -1,0 +1,7 @@
+# recallnest-inject bundle patch
+- id: recallnest-inject
+  name: recallnest-inject
+  config:
+    enabled: true
+    tokenBudget: 500
+    topK: 5
